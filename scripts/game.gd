@@ -341,6 +341,15 @@ var zone: Zone = null
 ## zone 变量暂时留着（恒为 null），旧台架读它会自动走「没有圈」的分支，P4 再清理。
 var maze: MazeMap = null
 
+## 游戏模式。STORY = 十幕 + 王座厅 + 结局；ENDLESS = 门数无上限，没有结局，
+## 走到死为止，结算显示"走到第 N 幕"。
+##
+## 代码默认 STORY：dev/ 下所有自检都走两参 _on_menu_started，量的是故事模式；
+## 玩家从菜单显式选模式。两者都不改 Story.ACT_COUNT（钉死 10 幕剧情与 680 项断言），
+## 无尽只是让 _confirm_portal 不再进王座厅那一支——Stage.at/power_at 本来就无上限。
+const MODE_STORY: int = 0
+const MODE_ENDLESS: int = 1
+
 ## 第几张地图。三个传送门每次换图 +1，HUD 与结算面板都读它。
 var _map_index: int = 0
 ## 一局能穿过的门数。第 10 扇门之后不是"下一张图"，而是王座厅。
@@ -457,6 +466,9 @@ var _last_hero: int = HeroClass.WARRIOR
 ## 玩家的默认档是 Difficulty.DEFAULT（轻松），由主菜单在 started 信号里显式注入；
 ## 台架 bot 也读同一个 DEFAULT。三档只叠乘数，不改 _power_scale() 与波数公式。
 var difficulty: int = Difficulty.NORMAL
+## 本局模式，默认故事（自检口径）。见 MODE_STORY / MODE_ENDLESS 注释：
+## 无尽不改任何数值表，只让"第十扇门之后"那条分支永不成立。
+var game_mode: int = MODE_STORY
 ## 外部打断导致的暂停原因："portrait"（竖屏）/ "hidden"（切后台）。
 ## 用一个集合而不是几个 bool：手机可以同时"竖屏 + 切后台"，
 ## 只解除其中一个时游戏不该突然跑起来。
@@ -618,6 +630,8 @@ func _build_touch() -> void:
 	touch = TouchControls.new()
 	add_child(touch)
 	touch.skill_pressed.connect(_on_skill_button)
+	# 触屏交互圆钮与键盘 E/F 共用 _try_open_shop（同一套距离与 leave_gate 判定）
+	touch.interact_pressed.connect(_try_open_shop)
 
 
 func _build_menu() -> void:
@@ -751,10 +765,12 @@ func _open_menu() -> void:
 ## 难度旋钮一带进去就会让"每波 4 只""终幕 3.5 倍"这类断言失去意义。
 ## 玩家走菜单（三参，默认 Difficulty.DEFAULT = 轻松），台架 bot 显式传同一档。
 ## 死亡后 R 重开不经过这里，difficulty 保持上一局的值——换难度要回菜单。
-func _on_menu_started(player_name: String, hero: int, diff: int = Difficulty.NORMAL) -> void:
+func _on_menu_started(player_name: String, hero: int, diff: int = Difficulty.NORMAL,
+		mode: int = MODE_STORY) -> void:
 	_hero = clampi(hero, 0, HeroClass.COUNT - 1)
 	_last_hero = _hero
 	difficulty = Difficulty.clamp_index(diff)
+	game_mode = MODE_ENDLESS if mode == MODE_ENDLESS else MODE_STORY
 	_profile = ScoreBoard.load_profile(player_name)
 	start_menu.close()
 	_begin_run()
@@ -925,6 +941,9 @@ func _physics_process(delta: float) -> void:
 	_cull_far_gems()
 	_tick_breach(delta)
 	_sync_minimap()
+	# 触屏交互钮只在靠近商人时亮。只读一个 bool，没亮也不吃点击。
+	if touch != null:
+		touch.set_interact_hint(is_instance_valid(_merchant) and _merchant.is_prompt_visible())
 	# Boss 血条每帧推：走 HUD 的 10Hz 节流会明显看出条是"一跳一跳"掉下去的。
 	# 状态字（攻击中 / 破甲 2.4s）也一起每帧推——窗口只开 3.8 秒，
 	# 晚 0.1 秒显示就等于少打一下；HUD 内部对"没变化"的情况是零开销的。
@@ -1669,6 +1688,17 @@ func _act_text(index: int) -> String:
 	return "%s · %s" % [Story.progress_text(index), Story.name_at(index)]
 
 
+## HUD 与结算共用的幕号文案。
+## 故事模式原样走 _act_text（"第 3/10 幕 · 流沙尽头"），钉死在 story_check 里。
+## 无尽模式不能用 Story.progress_text：它 clamp 到 9，第 12 幕仍显示"第 10/10 幕"，
+## 玩家会以为卡关了。这里按真实幕号 + Stage 生成的图名写，不改 Story 的任何函数。
+func _stage_text(index: int) -> String:
+	if game_mode == MODE_STORY:
+		return _act_text(index)
+	# index 是 0 起的幕号；无尽第 11 幕对应 index=10，显示"第 11 幕"
+	return "第 %d 幕 · %s" % [index + 1, str(Stage.at(index)["name"])]
+
+
 ## 四扇门开在 Boss 尸体周围，扇形铺开。
 ## 位置全部过一遍"吸到最近可走格"：Boss 有可能死在走廊口或墙角，
 ## 门落进墙里就等于这一局没有出口——这是必须防的死锁，不是美观问题。
@@ -1781,9 +1811,11 @@ func _confirm_portal() -> void:
 	_floor += 1
 	_map_index += 1
 	_portal_count += 1
-	# 第 PORTAL_LIMIT 扇门之后是王座厅。顺序：先推章节（换配色/发卡）、
-	# 再建地图、最后播剧情——剧情播完玩家睁眼就在新房间里。
-	var final_hall: bool = _portal_count >= PORTAL_LIMIT
+	# 第 PORTAL_LIMIT 扇门之后是王座厅。**只对故事模式成立**：
+	# 无尽模式没有"第十扇门之后"，门数无上限，一直换图（Stage.at/power_at 本就无上限）。
+	# 注意不能写成 _portal_count >= -1 那种"把 PORTAL_LIMIT 改成 -1"的偷懒做法：
+	# 那样第一扇门后 1 >= -1 就成立，第一幕直接进王座厅。
+	var final_hall: bool = game_mode == MODE_STORY and _portal_count >= PORTAL_LIMIT
 	_advance_stage(false)
 	if final_hall:
 		_enter_final_hall()
@@ -1794,6 +1826,12 @@ func _confirm_portal() -> void:
 	# 三个数字必须能对上，否则玩家会在第 10 幕之后看到"第 11 幕"这种不存在的东西。
 	if final_hall:
 		_play_finale("final")
+	elif game_mode == MODE_ENDLESS:
+		# 无尽不播十幕剧情：Story 的台词只写了十幕，第 11 幕起 clamp 到第九幕
+		# 会反复播同一段。改播一行由 Stage 生成的图名横幅，幕号永远是真实值。
+		hud.show_banner("第 %d 幕" % (_portal_count + 1),
+			"更深一层 · %s" % str(Stage.at(_stage_index)["subtitle"]),
+			Story.tint(Story.ACT_COUNT - 1), false)
 	else:
 		_play_story(_portal_count, "portal")
 
@@ -1820,6 +1858,7 @@ func _spawn_merchant() -> void:
 		return
 	var m := Merchant.new()
 	m.target = player
+	m.touch_mode = _touch_mode
 	m.request_shop.connect(_on_merchant_request)
 	world.add_child(m)
 	m.global_position = maze.shop_room_pos()
@@ -1868,11 +1907,25 @@ func _shop_heal_text() -> String:
 	return "回复 %d 点生命" % roundi(_shop_heal_amount())
 
 
+## 键盘 E/F 与触屏圆钮的唯一入口。
+## 距离 / leave_gate 判定全在 Merchant.can_interact()，_on_merchant_request 本身不加守卫——
+## dev/shop_check.gd 直接调后者验证买卖流程，加守卫会连带打掉几十项。
+func _try_open_shop() -> void:
+	if _state != State.PLAYING or not is_instance_valid(_merchant):
+		return
+	if not _merchant.can_interact():
+		return
+	_on_merchant_request(_merchant)
+
+
 func _on_merchant_request(merchant: Merchant) -> void:
 	if _state != State.PLAYING:
 		return
 	_merchant = merchant
 	_state = State.SHOP
+	# 开店时收起触屏层：否则中下方那颗交互圆钮会隔着商店面板继续响应。
+	if touch != null:
+		touch.set_active(false)
 	hud.open_shop(_gold, _shop_stock, Story.merchant_line())
 	if audio != null:
 		audio.play("ui")
@@ -1920,6 +1973,9 @@ func _close_shop() -> void:
 		return
 	hud.clear_overlays()
 	_state = State.PLAYING
+	# 与 _on_merchant_request 里 set_active(false) 成对：关店后摇杆 / 技能 / 交互钮回归。
+	if touch != null:
+		touch.set_active(true)
 	_sync_pause()
 	if is_instance_valid(_merchant):
 		_merchant.consume()
@@ -2775,8 +2831,11 @@ func _on_player_died() -> void:
 	result["is_best"] = outcome["is_best"]
 	# 关卡进度：结算面板要能回答"我这局走到哪了"，只给一个存活秒数是不够的。
 	# 给的是幕号与幕名：十幕的一局里，"第 7 幕"才是玩家记得住的坐标。
+	# 无尽模式：Story 只写了十幕，第 11 幕起它 clamp 到第九幕，结算会谎报"第十幕"。
+	# 这里换用 _stage_text 的真实幕号，并带 mode 给 HUD 改标题。
+	result["mode"] = game_mode
 	result["act_index"] = mini(_map_index, Story.ACT_COUNT - 1)
-	result["act_name"] = Story.name_at(_map_index)
+	result["act_name"] = _stage_text(_map_index)
 	result["stage_index"] = _stage_index
 	result["stage_name"] = Stage.title(_stage_index)
 	result["cleared"] = _cleared
@@ -2800,6 +2859,8 @@ func _input(event: InputEvent) -> void:
 		State.PLAYING:
 			if key_event.is_action_pressed("cast_skill") and is_instance_valid(player):
 				player.try_use_skill()
+			elif key_event.is_action_pressed("interact"):
+				_try_open_shop()
 			elif key_event.keycode == KEY_P or key_event.keycode == KEY_ESCAPE:
 				_on_pause_toggled()
 		State.PAUSED:
@@ -2972,7 +3033,7 @@ func _update_hud() -> void:
 		hud.set_stage(Story.finale_title(), 1.0, boss_alive, Story.finale_tint())
 	else:
 		var act_index: int = mini(_map_index, Story.ACT_COUNT - 1)
-		hud.set_stage(_act_text(act_index), progress, boss_alive, Story.tint(act_index))
+		hud.set_stage(_stage_text(_map_index), progress, boss_alive, Story.tint(act_index))
 	# 时间放进来是为了让老玩家还能对表：章节推进多少秒是可变节奏，
 	# 但"我这局撑了多久"仍然是排行榜和手感的共同基准。
 	# 玩家行不再带"时间"：上面状态行的"探索 00:07"和它是同一个 _elapsed，

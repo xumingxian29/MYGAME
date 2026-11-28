@@ -944,11 +944,14 @@ func show_game_over(result: Dictionary) -> void:
 	var cleared: bool = bool(result.get("cleared", false))
 	var act_index: int = int(result.get("act_index", 0))
 	var by_zone: bool = str(result.get("death_cause", "敌人")) == "圈外"
+	# 无尽模式没有"第几幕倒下"的剧情标题（Story 只写了十幕），
+	# 改一句固定的收束语，幕号放在存活行——两处都不新增行，守住 540 高的留边断言。
+	var endless: bool = int(result.get("mode", 0)) == 1
 
 	# 标题用幕号而不是"你被淹没了"：十幕的一局里，
 	# 玩家真正记得住的是"我卡在第七幕"，不是"我又死了一次"。
 	var title := _make_label(
-		"你走出了城堡" if cleared else Story.defeat_title(act_index),
+		"你走出了城堡" if cleared else ("长夜无尽" if endless else Story.defeat_title(act_index)),
 		_panel_f(30), Color(1.0, 0.9, 0.62) if cleared else Color(1.0, 0.86, 0.86),
 	)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -963,7 +966,7 @@ func show_game_over(result: Dictionary) -> void:
 	_panel_box.add_child(who)
 
 	# 一句剧情旁白 + 一行"怎么死的"。前者负责这局的情绪，后者负责下次怎么改。
-	if not cleared:
+	if not cleared and not endless:
 		var line := _make_label(Story.defeat_line(act_index, by_zone), _panel_f(14), Color(0.78, 0.70, 0.86))
 		line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_panel_box.add_child(line)
@@ -988,8 +991,9 @@ func show_game_over(result: Dictionary) -> void:
 	))
 	# 存活行带上章节名：只给一个秒数回答不了"我这局打到哪了"，
 	# 而对刷怪游戏来说，"推进到第几章"才是玩家真正记得住的进度。
+	# 无尽模式这里已经是 _stage_text 的真实幕号（"第 12 幕 · 回响 9"）。
 	_panel_box.add_child(_stat_row(
-		"存活",
+		"存活" if not endless else "走到",
 		"%s · %s" % [str(result["time_text"]), str(result.get("act_name", ""))],
 		"+%d" % int(result["time_points"]),
 		Color(0.72, 0.86, 0.98),

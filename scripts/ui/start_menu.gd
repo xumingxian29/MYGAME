@@ -5,7 +5,8 @@ extends CanvasLayer
 ## process_mode = ALWAYS，所以 get_tree().paused 时仍能打字、点按钮。
 ## 只负责收集"昵称 + 职业 + 难度"，通过 started 信号回传给 Game，不碰任何游戏规则。
 
-signal started(player_name: String, hero: int, difficulty: int)
+## mode: 0 = 故事（十幕 + 王座厅 + 结局），1 = 无尽（门数无上限，走到死为止）
+signal started(player_name: String, hero: int, difficulty: int, mode: int)
 
 const PANEL_WIDTH: float = 640.0
 ## 面板上下与视口边缘的最小留白。面板高度 = 视口高 - 2×这个值，
@@ -32,6 +33,10 @@ var _class_buttons: Array[Button] = []
 var _difficulty_buttons: Array[Button] = []
 var _difficulty_desc: Label
 var _difficulty: int = Difficulty.DEFAULT
+## 模式两选一。放在难度说明行右侧，不新增行——开始按钮位置一变，
+## web_pause_check / web_mobile_shot 的点击坐标就要重新标定，540 高也更挤。
+var _mode: int = 0
+var _mode_buttons: Array[Button] = []
 var _hero: int = HeroClass.WARRIOR
 ## 触屏模式下换操作说明，并且不自动抢焦点（一进菜单就弹软键盘会挡住半屏）
 var _touch_mode: bool = false
@@ -139,6 +144,7 @@ func _build() -> void:
 	_build_mute_toggle()
 	_select_hero(HeroClass.WARRIOR)
 	_select_difficulty(_difficulty)
+	_select_mode(_mode)
 
 
 ## 音效开关。放在菜单而不是战斗中：战斗里没人会停下来找静音键，
@@ -214,11 +220,18 @@ func _build_difficulty_picker() -> void:
 	for i in range(Difficulty.COUNT):
 		row.add_child(_make_difficulty_button(i))
 
+	# 说明行右侧挂模式二选一：故事 / 无尽。放进同一行 HBox 是为了不把
+	# "开始游戏"往下推——那会让 844x390 的 web 点击脚本与 540 高留边全部重标。
+	var info_row := HBoxContainer.new()
+	info_row.add_theme_constant_override("separation", 8)
+	_box.add_child(info_row)
 	_difficulty_desc = UiKit.label("", 12, Color(0.72, 0.80, 0.94))
-	_difficulty_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_difficulty_desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_difficulty_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_difficulty_desc.custom_minimum_size = Vector2(0, 18)
-	_box.add_child(_difficulty_desc)
+	_difficulty_desc.custom_minimum_size = Vector2(0, 26)
+	info_row.add_child(_difficulty_desc)
+	for i in range(2):
+		info_row.add_child(_make_mode_button(i))
 
 
 func _make_difficulty_button(index: int) -> Button:
@@ -254,6 +267,40 @@ func _select_difficulty(index: int) -> void:
 	if _difficulty_desc != null:
 		_difficulty_desc.text = "难度：%s —— %s" % [
 			Difficulty.name_of(_difficulty), Difficulty.desc_of(_difficulty)]
+
+
+const MODE_NAMES: Array[String] = ["故事", "无尽"]
+const MODE_TIPS: Array[String] = [
+	"十幕 + 王座厅 + 五个结局",
+	"门数无上限，走到死为止；结算记幕数，不判结局",
+]
+
+
+func _make_mode_button(index: int) -> Button:
+	var button := Button.new()
+	button.text = MODE_NAMES[index]
+	button.custom_minimum_size = Vector2(56, 26)
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.tooltip_text = MODE_TIPS[index]
+	button.add_theme_font_override("font", UiKit.font())
+	button.add_theme_font_size_override("font_size", 12)
+	button.pressed.connect(_ui_sound)
+	button.pressed.connect(_select_mode.bind(index))
+	_mode_buttons.append(button)
+	return button
+
+
+func _select_mode(index: int) -> void:
+	_mode = clampi(index, 0, 1)
+	for i in range(_mode_buttons.size()):
+		var selected: bool = i == _mode
+		var color: Color = Color(0.95, 0.78, 0.46) if selected else Color(0.55, 0.64, 0.8)
+		_mode_buttons[i].add_theme_stylebox_override("normal", UiKit.flat(
+			Color(0.20, 0.17, 0.12) if selected else Color(0.08, 0.10, 0.15),
+			color, 6, 2 if selected else 1))
+		_mode_buttons[i].add_theme_color_override("font_color",
+			Color(1.0, 0.92, 0.72) if selected else Color(0.6, 0.67, 0.8))
 
 
 ## 左列放输入与开始按钮，右列放战绩榜：竖着排会超出 648 的画面高度
@@ -426,7 +473,7 @@ func _on_random_name() -> void:
 # ---------------------------------------------------------------- 对外接口
 
 func open(default_name: String, players: Array[Dictionary], hero: int = HeroClass.WARRIOR,
-		touch: bool = false, difficulty: int = Difficulty.DEFAULT) -> void:
+		touch: bool = false, difficulty: int = Difficulty.DEFAULT, mode: int = 0) -> void:
 	_locked = false
 	_touch_mode = touch
 	_root.visible = true
@@ -435,6 +482,7 @@ func open(default_name: String, players: Array[Dictionary], hero: int = HeroClas
 	_refresh(players)
 	_select_hero(hero)
 	_select_difficulty(difficulty)
+	_select_mode(mode)
 	_input.text = default_name
 	# 没有软键盘可用时才亮出"随机"按钮，正常桌面端和开了软键盘的手机都看不到它
 	if _random_btn != null:
@@ -533,7 +581,7 @@ func _start_with(raw: String) -> void:
 	# 只在真的开局时才写存档：光在菜单里点来点去不该改"上次选择"，
 	# 否则玩家点开菜单、换了个档又退出，下次进来看到的就不是上次玩的那一档了。
 	ScoreBoard.set_last_difficulty(_difficulty)
-	started.emit(ScoreBoard.sanitize(raw), _hero, _difficulty)
+	started.emit(ScoreBoard.sanitize(raw), _hero, _difficulty, _mode)
 
 
 func _on_start_pressed() -> void:

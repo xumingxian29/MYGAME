@@ -1507,3 +1507,71 @@ H5 侧：重新导出后对 844×390 @2x 跑 `web_mobile_shot`，6 项仍全过�
 cross 10 / **difficulty 43（新）** / ui_pause 38 / story 57 / run 57 / minimap 29 /
 regen 18 / shake 16 / audio 71 / tutorial 43；另 stage / pause / determinism / boss /
 interp 5 个靠退出码）。
+
+## 22. P4 无尽模式 + 商人按键交易（2026-11-29）
+
+### 22.1 无尽模式回归
+
+用户拍板"P4 无尽模式先做，半天"。方案 §8 里"ENDLESS 下 PORTAL_LIMIT = -1"
+的写法**不能直接照抄**：`_confirm_portal` 的判断是 `_portal_count >= PORTAL_LIMIT`，
+改成 -1 后第一扇门就满足 `1 >= -1`，第一幕直接进王座厅。实现改为显式
+`game_mode`：
+
+- `Game.MODE_STORY / MODE_ENDLESS`，代码默认 STORY——dev/ 下所有自检都走两参
+  `_on_menu_started`，量的是故事模式，数值一字不动。主菜单在难度说明行右侧加
+  「故事 / 无尽」两个 26px 小按钮（**不新增行**：开始按钮一移动，
+  `web_*_check.mjs` 的点击坐标和 540 高留边都要重标）。
+- 无尽分支 `game_mode == MODE_STORY and _portal_count >= PORTAL_LIMIT`：
+  第 10 扇门后不进王座厅，继续换图；`Stage.at` / `power_at` 本就无上限
+  （第 11 幕起 +6%/幕），不用改任何数值表。
+- 幕号：`Story.progress_text` clamp 到 9，第 12 幕会谎报"第 10/10 幕"。
+  新增 `Game._stage_text()`：故事模式原样走 `_act_text`，无尽显示真实幕号
+  "第 12 幕 · 回响 9"。HUD 与结算共用，**Story 一个函数没改**，story_check 57 项全绿。
+- 无尽不播十幕剧情（台词只有十幕，第 11 幕起会重复播第九幕），改播一行
+  `hud.show_banner("第 N 幕", "更深一层 · …")`。
+- 死亡结算带 `result["mode"]`，HUD 标题改"长夜无尽"、存活行改"走到"，
+  **合并在已有行**不新增（ui_pause_check 的 540 高留边断言全过）。
+  不写 victory / endings / 图鉴——无尽只有幕数与分数。
+
+`dev/endless_check.gd` 新增 21 项：默认模式、第 11 扇门不进王座厅、
+真实幕号、Stage 无上限、死亡不写结局。
+
+### 22.2 商人改按键交易
+
+推翻 `merchant.gd` 顶部"不该做按键交互"的旧注释，写明推翻原因（试玩反馈
+"一经过商人就弹窗，影响手感"）。走近只亮头顶气泡，按 E/F 或点触屏圆钮才开店。
+
+- `PROMPT_RADIUS = 150`（旧 `OPEN_RADIUS = 104` 删除）：**提示宽、触发宽**，
+  不会贴着柜台还不亮。`_physics_process` 不再 emit，只维护 `_prompt_visible`。
+- 新增 `Merchant.can_interact()`，距离与 `_leave_gate` 判定全在这一处。
+  `Game._try_open_shop()` 是键盘与触屏的唯一入口，两条路径不可能出现
+  "一个查距离、一个不查"的分叉。
+- **`_on_merchant_request()` 不加距离守卫**：shop_check 的 37 项直接调它走买卖流程，
+  加守卫会连带打掉几十项。dev 后门原样保留。
+- `project.godot` 加 `interact` 动作 = E(69) / F(70)；沿用现有
+  `event.is_action_pressed()` 模式，全项目没有 `Input.is_action_just_pressed`。
+- `TouchControls` 加 72px 交互圆钮，屏幕正中下方；**命中判定必须放在摇杆与技能之前**
+  （x=0.5W 落在 `_stick_hit` 的 <=0.58W 区，后判会被当成浮动摇杆，角色窜出去）。
+  平时不画也不吃点击，由 Game 每帧同步 `Merchant.is_prompt_visible()`。
+- 开店 `touch.set_active(false)` / 关店 `set_active(true)` 成对，否则圆钮会隔着商店面板响应。
+- 气泡文案"E 交易"/"点这里交易"已用 fontTools 确认字形齐全，并把新文案加进
+  `dev/story_check.gd` 的 `ui_strings` 白名单（否则 Web 上会变方块）。
+
+`dev/interact_check.gd` 新增 27 项：走近不自动弹窗、120px 亮 / 260px 灭、
+远距按键无效、近距按键开店、关店原地不重开、走开 180px 可再开。
+截图 `dev/merchant_shot.gd` 确认气泡在商人头上方完整可见、不与 HUD 重叠。
+
+### 22.3 排行榜认章节续关（用户 11/29 拍板）
+
+推翻方案 §6 原建议"榜单只认从头打通"。用户拍板：**认章节续关**。
+本轮只把决策写入 `docs/优化方案-试玩反馈-1128.md`（含推翻理由与 P2 约束），
+**P2 章节拆段未授权，暂不实现**。P2 落地时约束：续关成绩进同一张榜并标来源章节，
+同时保留"从第 1 幕一口气打通"的独立计数，两个口径并存。
+
+### 22.4 验收
+
+全量自检 **25 个脚本全绿**，其中 20 个带计数合计 **728 项**
+（原 680 + `endless_check` 21 + `interact_check` 27；
+`story_check` 的 ui_strings 是字体白名单，新增文案不增加检查项数，仍是 57；
+另 5 个靠退出码）。故事模式行为与数值一字未改，
+`run_check` 57 / `story_check` 57 / `shop_check` 37 / `portal_check` 57 全绿。

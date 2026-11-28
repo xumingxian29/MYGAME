@@ -16,6 +16,10 @@ extends CanvasLayer
 ## 触摸技能键。Game 收到后调 Player.try_use_skill()，蓝不满自然不会放
 signal skill_pressed
 
+## 交互钮（走近商人时亮起）。Game 收到后调 _try_open_shop()，
+## 距离判定在 Merchant.can_interact()，这里只负责"玩家按了"。
+signal interact_pressed
+
 ## 摇杆推到这么小的幅度就当作没推：手指按上去必然有几像素的抖动，
 ## 不设死区的话玩家一碰屏幕角色就开始飘。
 const STICK_DEADZONE: float = 0.14
@@ -25,6 +29,9 @@ const STICK_DEADZONE: float = 0.14
 const STICK_RADIUS: float = 84.0
 const KNOB_RADIUS: float = 32.0
 const SKILL_RADIUS: float = 56.0
+## 交互圆钮：72px 直径（半径 36），放在屏幕正中下方。
+## 只有靠近商人才亮；平时不画也不吃点击。
+const INTERACT_RADIUS: float = 36.0
 const EDGE_MARGIN: float = 30.0
 
 var _enabled: bool = false
@@ -42,6 +49,9 @@ var _skill_r: float = SKILL_RADIUS
 var _stick_rest: Vector2 = Vector2.ZERO
 var _stick_center: Vector2 = Vector2.ZERO
 var _skill_center: Vector2 = Vector2.ZERO
+var _interact_center: Vector2 = Vector2.ZERO
+## 交互钮是否亮起（由 Game 每帧同步 Merchant.is_prompt_visible()）
+var _interact_visible: bool = false
 ## 摇杆手柄相对底盘中心的偏移（长度已夹到半径内）
 var _knob: Vector2 = Vector2.ZERO
 
@@ -104,6 +114,7 @@ func _relayout() -> void:
 	_skill_r = SKILL_RADIUS * _s
 	_stick_rest = Vector2(_stick_r + EDGE_MARGIN * _s, _size.y - _stick_r - EDGE_MARGIN * _s)
 	_skill_center = Vector2(_size.x - _skill_r - EDGE_MARGIN * _s, _size.y - _skill_r - EDGE_MARGIN * _s)
+	_interact_center = Vector2(_size.x * 0.5, _size.y - INTERACT_RADIUS * _s - EDGE_MARGIN * _s)
 	if _stick_id < 0:
 		_stick_center = _stick_rest
 		_knob = Vector2.ZERO
@@ -182,7 +193,26 @@ func _input(event: InputEvent) -> void:
 		_move(motion.position, -1)
 
 
+## Game 每帧同步：走近商人时亮起交互钮，否则完全隐藏。
+func set_interact_hint(visible: bool) -> void:
+	if _interact_visible == visible:
+		return
+	_interact_visible = visible
+	_queue_redraw()
+
+
+func _interact_hit(pos: Vector2) -> bool:
+	return _interact_visible and pos.distance_to(_interact_center) <= INTERACT_RADIUS * _s * 1.35
+
+
 func _press(pos: Vector2, id: int) -> void:
+	# 交互钮必须最先判：正中下方 x=0.5W 落在摇杆区（<=0.58W），
+	# 后判会被当成浮动摇杆按下，角色瞬间窜出去。
+	if _interact_hit(pos):
+		interact_pressed.emit()
+		get_viewport().set_input_as_handled()
+		return
+
 	if _skill_id < 0 and _skill_hit(pos):
 		_skill_id = id
 		_press_flash = 1.0
@@ -316,6 +346,18 @@ func _queue_redraw() -> void:
 func paint_into(view: Control) -> void:
 	_paint_stick(view)
 	_paint_skill(view)
+	if _interact_visible:
+		_paint_interact(view)
+
+
+func _paint_interact(view: Control) -> void:
+	var r: float = INTERACT_RADIUS * _s
+	var center: Vector2 = _interact_center
+	view.draw_circle(center, r, Color(0.96, 0.78, 0.36, 0.32))
+	view.draw_arc(center, r, 0.0, TAU, 40, Color(1.0, 0.9, 0.58, 0.95), 3.0 * _s, true)
+	_draw_text(view, "E", center, int(26.0 * _s), Color(0.16, 0.12, 0.06))
+	_draw_text(view, "交易", center + Vector2(0.0, r + 15.0 * _s), int(11.0 * _s),
+		Color(1.0, 0.9, 0.58, 0.85))
 
 
 func _paint_stick(view: Control) -> void:
