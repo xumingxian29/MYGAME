@@ -30,10 +30,18 @@ if [ "${1:-}" != "--no-export" ]; then
 	"$GODOT_BIN" --headless --path . --export-release "Web" "$OUT/index.html" 2>&1 | tail -3
 fi
 
+# Service Worker 的版本号必须跟着产物走：sw.js 字节一变，浏览器才会装新 SW、
+# 删旧缓存。所以两条路径（导出 / --no-export）都要重新生成一次。
+echo "==> 生成 Service Worker"
+PYTHON_BIN="$(command -v python3 || command -v python)"
+[ -n "$PYTHON_BIN" ] || { echo "找不到 python，无法生成 sw.js" >&2; exit 1; }
+"$PYTHON_BIN" dev/stamp_build.py
+
 # index.html 只引用这些；.import 与 .gzcache 是本地残留，不能传上去
 FILES=(
 	index.html
 	index.js
+	sw.js
 	index.wasm
 	index.pck
 	index.png

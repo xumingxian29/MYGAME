@@ -592,6 +592,49 @@
 					rotatePercent.textContent = '横屏即可继续';
 				}
 				refreshRotateCopy();
+				setupOfflineCache();
+			}
+
+			// ---- 离线缓存 ----------------------------------------------------
+			// 引擎资源（wasm/pck）交给 Service Worker 存进 Cache Storage：
+			// GitHub Pages 只给 10 分钟 HTTP 缓存，iOS 还会主动回收，被回收后
+			// 每次打开都要重下 10MB。SW 缓存装过之后断网也能进游戏。
+			//
+			// 三个"绝不能因此进不去游戏"的处理：
+			//   1. 注册与预热全部 catch 掉，失败就当没有这层；
+			//   2. 省流量模式（saveData）不预热，别偷用户流量；
+			//   3. 只在 http(s) 下尝试——file:// 打开时 register 会直接抛。
+			function setupOfflineCache() {
+				if (!('serviceWorker' in navigator) || !('caches' in window)) {
+					return;
+				}
+				if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1'
+						&& location.hostname !== 'localhost') {
+					return;
+				}
+				function warm() {
+					const conn = navigator.connection || {};
+					if (conn.saveData) {
+						return;
+					}
+					const worker = navigator.serviceWorker.controller;
+					if (worker) {
+						worker.postMessage({ type: 'warm' });
+					}
+				}
+				navigator.serviceWorker.register('sw.js').then(function () {
+					return navigator.serviceWorker.ready;
+				}).then(function () {
+					// 首次加载时 SW 多半还没接管页面，资源没被 fetch 事件看到，
+					// 交给 SW 自己补缓存（cache.add() 会复用刚下过的 HTTP 缓存）。
+					warm();
+					// 发版后浏览器会装新 SW：新 SW 的缓存是空的，而这一页的
+					// warm 已经发给了旧 SW，所以切换控制器时必须再补一次，
+					// 否则升级后的第一次打开要重新下一遍。
+					navigator.serviceWorker.addEventListener('controllerchange', warm);
+				}).catch(function () {
+					// 无痕模式 / 老浏览器：没有缓存层也要能玩
+				});
 			}
 
 			// 弱网预期管理：12MB 在 3G 上要一两分钟，不提前说一句会被当成卡死。

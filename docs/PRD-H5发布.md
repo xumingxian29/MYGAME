@@ -1798,3 +1798,55 @@ P4 Service Worker 用于 iOS 缓存被回收后仍能秒开；两者都待排期
 
 本轮只改 HTML 外壳，**没有动任何 GDScript**：全量 27 个自检脚本与 791 项断言不受影响，
 线上 844×390 六项实机断言复验通过。
+
+## 27. P3 字体 woff2 + P4 离线缓存（2026-11-29 晚）
+
+> 方案与成本见 `docs/优化方案-首屏加载-1129.md`、`docs/成本评估-首屏优化-1129.md`。
+> 这两档都是 0 元现金成本，只花工时。
+
+### 27.1 P3：字体容器换 woff2
+
+字体占 pck 体积的 90%（1.49MB / 1.66MB），是 pck 里唯一值得动的东西。
+
+- `assets/fonts/NotoSansSC-subset.otf` → `.woff2`（同一份字体，fontTools 转容器，
+  6955 个字形一一对应）。**Godot 的 FreeType 原生支持 woff2**，不用改加载代码，
+  只改 `UiKit.FONT_PATH`。
+- 导入后 `.fontdata` **1,357,730 → 1,051,173 字节**；导出 pck
+  **1,699,592 → 1,393,052 字节**（−306KB，−18%）。
+- 源 otf 移到 `docs/fonts/`（导出时 `docs/*` 已排除）：以后要改字符集，
+  重新转一次即可，不用去上游重下 8MB 全字库。
+- 验证：`story_check` 的字体覆盖断言逐字过（6955 字一个不缺），
+  960×540 截图确认菜单中文无方块、无裁切。
+
+### 27.2 P4：Service Worker 离线缓存
+
+痛点不在"第二次打开"（HTTP 缓存 10 分钟内有效，过期也走 304 不重传 body），
+而在 **iOS Safari 会主动回收磁盘缓存**——被回收后每次打开都像首次，重下 11MB。
+
+- `web/sw.js`（模板）+ `dev/stamp_build.py`（发版时写入版本号）→ `build/web/sw.js`。
+  版本号取 `index.pck + index.wasm` 的哈希前 10 位，**sw.js 字节一变浏览器才装新 SW**，
+  activate 时把旧版本缓存整批删掉。
+- **文件名不带哈希**（仍是 `index.wasm` / `index.pck`）。带哈希就要在线上多留一个旧版本，
+  否则缓存了旧 HTML 的玩家会在发版后 10 分钟内拿到 404——那个坑比缓存更糟。
+  代价只是"发版后第一次打开可能还是旧版本"，这本就是缓存的正常语义。
+- 只接管 `.wasm` / `.pck` / `.worklet.js`；html/js/png 交给浏览器自己的 HTTP 缓存。
+  少一层就很难写出"改了代码但玩家拿不到"的 bug。
+- 首次加载的时机问题：SW 从 install 到 activate 要几十毫秒，引擎拿到脚本就开始下 wasm，
+  所以首次那批请求多半没被 `fetch` 事件看到。页面加载完后向 SW 发一条 `warm` 消息，
+  由 SW 用 `cache.add()` 补缓存——**`cache.add()` 走 HTTP 缓存，不会重下一遍**
+  （实测首次总量 11.0MB，没有翻倍）。
+- 发版后新 SW 的缓存是空的，而这一页的 `warm` 已经发给了旧 SW，
+  所以监听 `controllerchange` 再补一次；即使错过，下一次打开也会由 `fetch` 事件自愈
+  （实测第 2 次打开缓存里 4 个文件齐全）。
+- `serve.py` 加 `--cache`（模拟线上 `max-age=600`）：本地验 SW 必须开，
+  否则 `no-store` 会让 `cache.add()` 真的重下 11MB，量出来的结论是假的。
+
+### 27.3 验收
+
+- `dev/web_sw_check.mjs` 线上 **10/10 通过**：首次 8.9s / 11.2MB（未因预热翻倍）、
+  SW 激活、缓存按版本命名、二次打开 **1.26s / 0.00MB** 且资源由 SW 提供（`workerStart > 0`）。
+- 模拟 iOS 回收（`Network.clearBrowserCache` 清 HTTP 缓存、保留 Cache Storage）：
+  首屏 **1.8s / 0.07MB**。
+- 升级路径实测：改版本号 → 旧缓存被删、新缓存下次打开补齐。
+- 全量 27 个 GDScript 自检全绿（`cap_check` 首轮 41 是已知的 headless 视野抖动，
+  连跑三次恢复）；线上 844×390 六项实机断言通过。

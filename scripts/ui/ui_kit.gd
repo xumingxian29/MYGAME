@@ -5,8 +5,13 @@ extends RefCounted
 
 ## 内嵌字体，不用 SystemFont：Web 平台访问不到操作系统字体，SystemFont 会
 ## 静默退化成引擎内置的 OpenSans，中文全部变成方块。字体文件必须打进库里。
-## 该文件是 Noto Sans SC 的子集（ASCII + GB2312 全表 + 项目文案），约 1.5MB。
-const FONT_PATH: String = "res://assets/fonts/NotoSansSC-subset.otf"
+## 该文件是 Noto Sans SC 的子集（ASCII + GB2312 全表 + 项目文案），6955 字。
+##
+## 用 woff2 而不是 otf：同样的字形，导入后的 fontdata 是 1.36MB → 1.05MB，
+## 直接压小首屏 pck（pck 里 90% 的体积就是它）。Godot 的 FreeType 原生支持
+## woff2，运行时解出来的是同一套 CFF 表，渲染结果不变（story_check 逐字验过）。
+## 源 otf 留在 docs/fonts/ 便于改字符集后重新转，导入导出都排除 docs。
+const FONT_PATH: String = "res://assets/fonts/NotoSansSC-subset.woff2"
 
 static var _cached_font: Font
 

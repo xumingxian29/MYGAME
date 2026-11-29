@@ -24,6 +24,10 @@ CACHE = os.path.join(ROOT, ".gzcache")
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8080
 # 默认只听本机：顺手开个端口不该让同网段的人都能扫到。要在手机上试玩再加 --lan。
 LAN = "--lan" in sys.argv
+# 开发期默认禁用缓存，避免改了代码还看到旧包。
+# --cache 模拟线上（GitHub Pages 给的是 max-age=600）：验证 Service Worker 的
+# 预热与二次打开时必须开，否则 cache.add() 会把 11MB 重新下一遍。
+CACHE_CONTROL = "max-age=600" if "--cache" in sys.argv else "no-store"
 
 
 def lan_ip() -> str:
@@ -111,8 +115,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if use_gzip:
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
-        # 开发期禁用缓存，避免改了代码还看到旧包
-        self.send_header("Cache-Control", "no-store")
+        # 开发期禁用缓存，避免改了代码还看到旧包（--cache 时模拟线上 10 分钟缓存）
+        self.send_header("Cache-Control", CACHE_CONTROL)
         self.end_headers()
         self.wfile.write(body)
 

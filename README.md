@@ -296,11 +296,16 @@ godot --path . MY主场景.tscn
 脚本会把 `build/web` 里的产物打进一份**只有单个提交**的临时仓库强制推送，
 所以 40MB 的 wasm 不会在分支历史里逐次堆叠。
 
+推送前会自动跑 `dev/stamp_build.py` 生成 `sw.js`：版本号取 `index.pck + index.wasm`
+的哈希，Service Worker 靠这个字节变化来触发更新、清掉旧缓存。**别手改 `build/web/sw.js`**，
+下次部署会被覆盖。
+
 本地预览（不要用 `file://` 直接打开，必须走 HTTP）：
 
 ```bash
 python serve.py 8080          # http://127.0.0.1:8080/
 python serve.py 8080 --lan    # 同一 Wi-Fi 的手机也能打开
+python serve.py 8080 --cache  # 模拟线上 10 分钟缓存，验 Service Worker 必须加这个
 ```
 
 ---
@@ -328,7 +333,8 @@ scripts/
   audio.gd           音效总控（固定 voice 池，不按音效种类扩节点）
   weapons/           近战扇形挥砍、远程弹道
   ui/                HUD、小地图、开始菜单、剧情屏、触屏摇杆、屏外方向箭头、新手提示
-web/shell.html       自定义加载页（进度条、失败提示、竖屏提示）
+web/shell.html       自定义加载页（进度条、失败提示、竖屏提示、注册 Service Worker）
+web/sw.js            Service Worker 模板；构建时由 dev/stamp_build.py 写入版本号
 docs/PRD-H5发布.md    H5 发布需求与验收记录
 docs/结局判定表-十种账本.xlsx   五个结局的判定规则（判定表 / 结局一览 / 规则说明）
 dev/                  自检工具（导出时排除）
@@ -356,18 +362,26 @@ HUD 左上角那五行各说各的，不重复：血/护盾/蓝 → `第 N/10 �
 - 渲染后端固定 **GL Compatibility**（Web 唯一可用的后端）
 - 用 **nothreads** 模板导出，不依赖 `SharedArrayBuffer`，所以 GitHub Pages 这类无法下发
   `Cross-Origin-Opener-Policy` 的静态托管也能直接跑
-- 字体内嵌 `Noto Sans SC` 子集（Web 上 `SystemFont` 会静默退化，必须内嵌）
+- 字体内嵌 `Noto Sans SC` 子集（Web 上 `SystemFont` 会静默退化，必须内嵌）；
+  容器是 **woff2**（6955 字，fontdata 1.36MB → 1.05MB，Godot 的 FreeType 原生支持）
+- Service Worker 缓存 wasm/pck/worklet：GitHub Pages 只给 10 分钟 HTTP 缓存，
+  iOS 还会回收磁盘缓存；装过一次之后即使缓存被清也只要 1.8s、0.07MB 就能进游戏
 - 存档存在浏览器 IndexedDB 的 `/userfs` 下，换设备不同步
 
 ## 首屏加载
 
-首次打开要下 **≈11.5MB**（wasm 9.8MB gzip + pck 1.63MB + js 68KB）。实测：
+首次打开要下 **≈11.2MB**（wasm 9.8MB gzip + pck 1.36MB + js 68KB）。实测：
 
 | 场景 | 首屏 |
 |---|---|
 | 桌面宽带冷缓存 | 4.5 s |
 | 慢 4G（1.5Mbps / 150ms）+ 中端 CPU | 71.9 s |
-| 二次打开（缓存内） | 1.2 s |
+| 二次打开（HTTP 缓存内） | 1.2 s |
+| 二次打开（HTTP 缓存被清，只剩 Cache Storage） | **1.8 s / 0.07MB** |
+
+最后一行是 Service Worker 的价值：iOS 会回收磁盘缓存，没有 SW 时这种情况
+等于每次重下 10MB。验收脚本 `dev/web_sw_check.mjs`（10 项：注册、预热、
+首次不重复下载、二次走 SW、发版清旧缓存）。
 
 慢 4G 下 85% 的时间在下 wasm，13% 在引擎初始化。**优化 pck 意义不大**，
 大头只能靠换托管（brotli 能把 wasm 从 9.6MB 压到 6.8MB）或自编引擎裁模块。

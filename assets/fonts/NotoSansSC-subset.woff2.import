@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://clys4fycs5kbg"
-path="res://.godot/imported/NotoSansSC-subset.otf-bfffe605f030785078d5ec702498695d.fontdata"
+uid="uid://h77ncorpmrlk"
+path="res://.godot/imported/NotoSansSC-subset.woff2-65609663336e75c334b22d3ce45af50b.fontdata"
 
 [deps]
 
-source_file="res://assets/fonts/NotoSansSC-subset.otf"
-dest_files=["res://.godot/imported/NotoSansSC-subset.otf-bfffe605f030785078d5ec702498695d.fontdata"]
+source_file="res://assets/fonts/NotoSansSC-subset.woff2"
+dest_files=["res://.godot/imported/NotoSansSC-subset.woff2-65609663336e75c334b22d3ce45af50b.fontdata"]
 
 [params]
 
