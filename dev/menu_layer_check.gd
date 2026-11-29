@@ -120,6 +120,23 @@ func _run() -> void:
 	if emitted.size() == 2:
 		_check("无尽模式传 chapter=-1", int(emitted[1][4]) == -1, str(emitted[1][4]))
 
+	print("\n[昵称清空兜底]")
+	menu.open("探针", players, HeroClass.WARRIOR, true, Difficulty.DEFAULT, 0, 1)
+	# 注意：不能用 menu._input —— 它与 Node 的内置虚函数 _input() 同名，
+	# 从外部取到的会是 Callable 而不是 LineEdit 字段。只能走 get()。
+	var field: LineEdit = menu.get("_input")
+	var clear_btn: Button = menu._clear_btn
+	field.text = "旧昵称"
+	field.caret_column = 3
+	menu._on_clear_name()
+	await process_frame
+	_check("清空按钮把昵称置空", field.text == "", "'%s'" % field.text)
+	_check("清空后光标在开头", field.caret_column == 0, "%d" % field.caret_column)
+	_check("清空按钮文案", clear_btn.text == "清空", clear_btn.text)
+	# 空名字直接开局不该崩：ScoreBoard.sanitize 会退回默认昵称
+	_check("空昵称开局会退回默认名", ScoreBoard.sanitize("") == ScoreBoard.DEFAULT_NAME,
+		ScoreBoard.sanitize(""))
+
 	print("\n[静音双胞胎 + 面板留边]")
 	var text_l1: String = menu._mute_btn_l1.text
 	var text_l2: String = menu._mute_btn.text

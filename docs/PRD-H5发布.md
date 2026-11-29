@@ -1700,3 +1700,49 @@ state / paused / reasons 变化时写 JS，导致 Web 侧 `elapsed` 永远停在
 - `dev/menu_shot.gd` 三张 960×540 截图：第一层大卡、第二层配置、第二层硬核态。
 - H5 pck 1698392 已推 gh-pages，线上字节一致；三份 Web 脚本线上全过
   （手机六项 / 暂停旋转 20+ 项 / 音频 13 项）。
+
+## 25. 移动端昵称输入框修复（2026-11-29 晚）
+
+> 试玩反馈："移动端名字输入口输入有问题，无法删除以前输入的东西。"
+
+### 25.1 根因：软键盘的光标被放在开头
+
+菜单调的是：
+
+```gdscript
+DisplayServer.virtual_keyboard_show(_input.text, rect, KEYBOARD_TYPE_DEFAULT, _input.max_length)
+```
+
+只传了 4 个参数，**`cursor_start` / `cursor_end` 用默认值 -1**。查引擎源码：
+
+- `DisplayServerWeb::virtual_keyboard_show()` 把这两个值原样转给 `godot_js_display_vk_show(text, type, cursor_start, cursor_end)`；
+- JS 侧 `start = p_start > 0 ? p_start : 0; end = p_end > 0 ? p_end : start;` → 都变成 **0**；
+- 然后 `elem.setSelectionRange(0, 0)` —— **光标落在文本开头**。
+
+于是玩家按软键盘的退格键时，光标前面没有任何字符可删，表现就是"旧名字删不掉"；
+输入新字符则会插到旧名字前面。GDScript 侧的 `select_all()` 只改了 LineEdit 的选区，
+和 DOM input 的选区是两套状态，没有同步。
+
+### 25.2 修复
+
+- 显式传 `0, VK_CURSOR_TO_END(4096)`：等价于全选，退格清空、直接打字即替换，
+  与 `select_all()` 的语义对齐。用大数而不是 `text.length()`，因为 GDScript 按
+  code point 计长、JS 按 UTF-16 code unit，昵称里带 emoji 时会差一格。
+- 已经聚焦时不再全选，改传 `caret_column`：用户输到一半点一下想挪光标，
+  不该被整段重新选中；同时仍然重新 `virtual_keyboard_show`，
+  否则"系统把键盘收起来后再点输入框"会弹不出来。
+
+### 25.3 兜底：清空按钮
+
+软键盘行为因浏览器 / 输入法而异，不能只押一条路。昵称输入框右侧常驻一颗「清空」按钮：
+点一下把名字置空、光标归零、重新弹键盘。它不依赖任何 IME 实现。
+
+顺带记一笔命名坑：`StartMenu._input` 与 `Node` 的内置虚函数 `_input()` 同名，
+从外部写 `menu._input` 拿到的是 Callable 而不是 LineEdit 字段，自检里必须用 `menu.get("_input")`。
+
+### 25.4 验收
+
+- `dev/menu_layer_check.gd` 从 21 项加到 **25 项**（清空按钮置空 / 光标归零 / 文案 /
+  空昵称退回默认名）；全量 27 脚本全绿。
+- `dev/menu_shot.gd` 960×540 截图确认「清空」按钮不挤压输入框、不与开始按钮重叠。
+- H5 pck 1699592 已上线，线上三份 Web 脚本全过（手机 / 暂停旋转 / 音频）。

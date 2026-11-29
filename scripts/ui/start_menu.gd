@@ -35,6 +35,9 @@ var _panel: PanelContainer
 var _box: VBoxContainer
 var _input: LineEdit
 var _random_btn: Button
+## 清空昵称。软键盘的删键在不同浏览器/输入法下表现不一致（11/29 试玩反馈：
+## 旧昵称删不掉），给玩家一个不依赖 IME 的确定入口。
+var _clear_btn: Button
 var _list: VBoxContainer
 var _empty_label: Label
 var _desc_label: Label
@@ -538,6 +541,8 @@ func _build_columns() -> void:
 	name_row.add_child(_input)
 	_random_btn = _make_random_name_button()
 	name_row.add_child(_random_btn)
+	_clear_btn = _make_clear_name_button()
+	name_row.add_child(_clear_btn)
 
 	left.add_child(_make_start_button())
 
@@ -614,6 +619,40 @@ func _make_start_button() -> Button:
 	return button
 
 
+## 清空按钮始终显示：它是"删不掉旧名字"的确定兜底，不依赖任何输入法实现。
+func _make_clear_name_button() -> Button:
+	var button := Button.new()
+	button.text = "清空"
+	button.custom_minimum_size = Vector2(50, 42)
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.add_theme_font_override("font", UiKit.font())
+	button.add_theme_font_size_override("font_size", 14)
+	button.add_theme_color_override("font_color", Color(0.82, 0.86, 0.94))
+	button.add_theme_stylebox_override("normal", UiKit.flat(Color(0.12, 0.15, 0.21), Color(1, 1, 1, 0.18), 8, 1))
+	button.add_theme_stylebox_override("hover", UiKit.flat(Color(0.20, 0.24, 0.32), Color(0.55, 0.75, 1.0, 0.7), 8, 1))
+	button.add_theme_stylebox_override("pressed", UiKit.flat(Color(0.24, 0.29, 0.38), Color(0.55, 0.75, 1.0, 0.9), 8, 1))
+	button.pressed.connect(_ui_sound)
+	button.pressed.connect(_on_clear_name)
+	return button
+
+
+func _on_clear_name() -> void:
+	_input.text = ""
+	_input.caret_column = 0
+	_input.grab_focus()
+	# 保持键盘弹出：清空就是为了马上输新名字，不该让玩家再点一次输入框。
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		DisplayServer.virtual_keyboard_show(
+			"",
+			Rect2(_input.get_screen_position(), _input.size),
+			DisplayServer.KEYBOARD_TYPE_DEFAULT,
+			_input.max_length,
+			0,
+			0,
+		)
+
+
 func _make_random_name_button() -> Button:
 	var button := Button.new()
 	button.text = "随机"
@@ -636,6 +675,17 @@ func _make_random_name_button() -> Button:
 ## 点输入框必须主动请求软键盘。Web 导出如果没打开 html/experimental_virtual_keyboard，
 ## DisplayServer 根本不实现 FEATURE_VIRTUAL_KEYBOARD，键盘永远不出现（试玩反馈的根因）。
 ## 请求要写在同一次输入事件里：等下一帧再调，iOS 会判成"非用户手势"直接拒绝。
+##
+## **必须显式传 cursor_start / cursor_end**。Web 平台的虚拟键盘是一个隐藏 DOM input：
+## `setSelectionRange(cursor_start, cursor_end)`。这两个参数默认 -1，JS 侧
+## `p_start > 0 ? p_start : 0` 会把它归零 —— 光标落在文本开头。用户在手机上
+## 按退格时前面没有字符，表现就是"删不掉以前输入的名字"（11/29 试玩反馈）。
+## 传 0..一个大数（JS 会 clamp 到末尾）等价于全选：退格清空、直接打字即替换，
+## 和 GDScript 侧 select_all() 的语义对齐。用大数而不是 text.length()：
+## 长度按 code point 算，JS 按 UTF-16 code unit 算，昵称里带 emoji 时会差一格。
+const VK_CURSOR_TO_END: int = 4096
+
+
 func _on_name_gui_input(event: InputEvent) -> void:
 	var tapped: bool = false
 	var touch := event as InputEventScreenTouch
@@ -646,14 +696,26 @@ func _on_name_gui_input(event: InputEvent) -> void:
 		tapped = mouse.pressed and mouse.button_index == MOUSE_BUTTON_LEFT
 	if not tapped:
 		return
+	# 首次点击全选（直接打字即替换旧名、退格即清空）；
+	# 已经聚焦时保留当前光标，只重新弹键盘——用户可能中途把键盘收起来又点回来，
+	# 也避免"输到一半点一下想把光标挪到中间"时整段又被选中。
+	var already: bool = _input.has_focus()
 	_input.grab_focus()
-	_input.select_all()
+	var sel_start: int = 0
+	var sel_end: int = VK_CURSOR_TO_END
+	if already:
+		sel_start = _input.caret_column
+		sel_end = _input.caret_column
+	else:
+		_input.select_all()
 	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
 		DisplayServer.virtual_keyboard_show(
 			_input.text,
 			Rect2(_input.get_screen_position(), _input.size),
 			DisplayServer.KEYBOARD_TYPE_DEFAULT,
 			_input.max_length,
+			sel_start,
+			sel_end,
 		)
 
 

@@ -386,6 +386,8 @@ func _all_texts() -> Array[String]:
 		# 主界面两层（start_menu.gd）
 		"选择模式", "故事模式", "无尽模式",
 		"已选：%s模式 —— %s", "返回",
+		# 昵称输入：清空兜底（移动端删不掉旧名字）
+		"清空",
 	]
 	for text in ui_strings:
 		out.append(text)
