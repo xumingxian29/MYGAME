@@ -6,7 +6,7 @@ extends RefCounted
 ##
 ## 文件结构：
 ## {
-##   "version": 2,
+##   "version": 3,
 ##   "last_player": "小明",              # 下次开局默认填入的昵称
 ##   "last_difficulty": 0,              # 上次选的难度档（设备级偏好，不跟昵称绑定）
 ##   "players": {
@@ -16,26 +16,53 @@ extends RefCounted
 ##       "total_kills": 128,
 ##       "victories": 1,                                    # 逃出城堡的次数
 ##       "best_victory": {score, elapsed, date},            # 最快的一次逃亡
-##       "endings": {"dawn": 2, "throne": 1}                # 每个结局各见过几次
+##       "endings": {"dawn": 2, "throne": 1},               # 每个结局各见过几次
+##       "full_runs": 2,                                    # 从第 1 幕一口气打通的次数
+##       "best_source_chapter": 1,                          # 最高分从哪章续的（0=从头）
+##       "progress": {chapter, best_floor, cleared, snapshot, trail, last_choice}
 ##     }
 ##   }
 ## }
 ##
-## 旧存档没有 victories / best_victory / endings 三个字段：全部按 0 读，
-## 写回时自然补齐。不做版本迁移——这三个是纯增量，缺了不影响任何已有数据。
+## 旧存档没有 victories / best_victory / endings / progress / full_runs：全部按缺省读，
+## 写回时自然补齐。不做版本迁移——这些都是纯增量，缺了不影响任何已有数据。
+##
+## 进度放在 players[name] 而不是顶层：难度是"这台机器怎么玩"（顶层），
+## 章节解锁是"这个玩家的资产"（跟着昵称走）。放顶层会让同机换昵称串档。
 ##
 ## 昵称直接作为 JSON key，所以不需要为文件名做转义。
 
 const SAVE_PATH: String = "user://records.json"
 ## 旧版单档存档，首次启动时自动并入默认昵称
 const LEGACY_PATH: String = "user://records.cfg"
-const VERSION: int = 2
+const VERSION: int = 3
 const DEFAULT_NAME: String = "玩家"
 const MAX_NAME_LENGTH: int = 12
 
 const BEST_KEYS: Array[String] = [
 	"score", "kills", "elite_kills", "level", "xp_total", "elapsed", "date",
 ]
+
+## 章节快照里的纯数值键。JSON 读回来全是 float，这里统一转回数字，
+## 免得 Game 恢复时拿 float 去加 int 造成计数漂移（"13.0 张卡"）。
+## 计数类（level / gold / 武器格数）在 Game 侧再 int() 一次。
+const SNAPSHOT_NUM_KEYS: Array[String] = [
+	"level", "xp", "xp_total", "xp_need", "next_card_level",
+	"gold", "breach", "kills", "elite_kills", "boss_kills", "elapsed",
+	"health", "max_health", "mana", "move_speed",
+	"bullet_projectiles", "bullet_pierce", "orbit_blades", "boomerang_count",
+]
+
+
+static func empty_progress() -> Dictionary:
+	return {
+		"chapter": 1,
+		"best_floor": 0,
+		"cleared": [],
+		"snapshot": {},
+		"trail": {},
+		"last_choice": "",
+	}
 
 
 static func empty_best() -> Dictionary:
@@ -94,6 +121,9 @@ static func load_profile(raw: String) -> Dictionary:
 		"victories": int(entry.get("victories", 0)),
 		"best_victory": _normalize_victory(entry.get("best_victory", {})),
 		"endings": _normalize_endings(entry.get("endings", {})),
+		"full_runs": int(entry.get("full_runs", 0)),
+		"best_source_chapter": clampi(int(entry.get("best_source_chapter", 0)), 0, Chapter.COUNT - 1),
+		"progress": _normalize_progress(entry.get("progress", {})),
 	}
 
 
@@ -138,6 +168,22 @@ static func submit(raw: String, run: Dictionary) -> Dictionary:
 	if victory and not ending_key.is_empty():
 		endings[ending_key] = int(endings.get(ending_key, 0)) + 1
 
+	# "一口气打通"是与续关并存的第二个口径（11/29 拍板：榜单认续关，但不稀释老成绩）。
+	# 只有真走出城堡、且本局从第 1 章一路连着打完才算。
+	var full_runs: int = int(entry.get("full_runs", 0))
+	if victory and bool(run.get("full_run", false)):
+		full_runs += 1
+
+	# 最高分从哪章续的：0 = 从第 1 幕一口气，1/2 = 从对应章续关。
+	# 只在破纪录时改，避免旧纪录被后来的低分续关局覆盖掉来源。
+	var source_chapter: int = clampi(int(entry.get("best_source_chapter", 0)), 0, Chapter.COUNT - 1)
+	if is_best:
+		source_chapter = clampi(int(run.get("chapter", 0)), 0, Chapter.COUNT - 1)
+
+	# submit 是整块替换玩家条目。progress 必须原样带过去——
+	# 章节边界用 set_progress 写入的解锁与快照，不能被下一次结算静默抹掉。
+	var progress: Dictionary = _normalize_progress(entry.get("progress", {}))
+
 	players[key] = {
 		"best": best,
 		"runs": int(entry.get("runs", 0)) + 1,
@@ -145,6 +191,9 @@ static func submit(raw: String, run: Dictionary) -> Dictionary:
 		"victories": victories,
 		"best_victory": best_victory,
 		"endings": endings,
+		"full_runs": full_runs,
+		"best_source_chapter": source_chapter,
+		"progress": progress,
 	}
 	data["players"] = players
 	data["last_player"] = key
@@ -169,6 +218,8 @@ static func list_players() -> Array[Dictionary]:
 			"runs": int(entry.get("runs", 0)),
 			"total_kills": int(entry.get("total_kills", 0)),
 			"victories": int(entry.get("victories", 0)),
+			"full_runs": int(entry.get("full_runs", 0)),
+			"best_source_chapter": clampi(int(entry.get("best_source_chapter", 0)), 0, Chapter.COUNT - 1),
 			"endings": _normalize_endings(entry.get("endings", {})),
 			"date": str(best["date"]),
 		})
@@ -195,6 +246,65 @@ static func set_last_difficulty(index: int) -> void:
 	var data := _read()
 	data["last_difficulty"] = Difficulty.clamp_index(index)
 	_write(data)
+
+
+## 写某个昵称的章节进度。Game 在章末调一次，读取快照续关时不再写盘。
+## 照抄 set_last_difficulty 的"读-改-写"模板：调用方拿到的是整份存档的副本，
+## 只有这里有权落盘，避免两处各写一份 JSON 互相覆盖。
+static func set_progress(raw: String, progress: Dictionary) -> void:
+	var key := resolve(raw)
+	var data := _read()
+	var players: Dictionary = data["players"]
+	var entry: Dictionary = {}
+	if players.has(key) and typeof(players[key]) == TYPE_DICTIONARY:
+		entry = players[key]
+	entry["progress"] = _normalize_progress(progress)
+	players[key] = entry
+	data["players"] = players
+	_write(data)
+
+
+## 读取某个昵称的章节进度（缺省 = 只解锁第 1 章）。
+static func progress_of(raw: String) -> Dictionary:
+	return _normalize_progress(load_profile(raw).get("progress", {}))
+
+
+## 旧档没有 progress；snapshot 缺键时按 0 读，Game 侧会判断"空快照不恢复"。
+static func _normalize_progress(raw: Variant) -> Dictionary:
+	var src: Dictionary = raw if typeof(raw) == TYPE_DICTIONARY else {}
+	var cleared: Array[int] = []
+	for value in src.get("cleared", []):
+		var index: int = clampi(int(value), 0, Chapter.COUNT - 1)
+		if not cleared.has(index):
+			cleared.append(index)
+	cleared.sort()
+	return {
+		"chapter": clampi(int(src.get("chapter", 1)), 1, Chapter.COUNT),
+		"best_floor": maxi(0, int(src.get("best_floor", 0))),
+		"cleared": cleared,
+		"snapshot": _normalize_snapshot(src.get("snapshot", {})),
+		"trail": _normalize_endings(src.get("trail", {})),
+		"last_choice": str(src.get("last_choice", "")),
+	}
+
+
+## 快照的数值白名单。不照单全收随机键：存档是 JSON，人手改过或旧版残留的
+## 键不该在恢复时被当成有效属性注进玩家身上。
+static func _normalize_snapshot(raw: Variant) -> Dictionary:
+	var src: Dictionary = raw if typeof(raw) == TYPE_DICTIONARY else {}
+	var out: Dictionary = {}
+	for key in SNAPSHOT_NUM_KEYS:
+		if src.has(key):
+			out[key] = float(src[key])
+	var stats: Dictionary = src.get("stat_raw", {})
+	if typeof(stats) == TYPE_DICTIONARY:
+		var clean: Dictionary = {}
+		for id in stats.keys():
+			clean[str(id)] = float(stats[id])
+		out["stat_raw"] = clean
+	else:
+		out["stat_raw"] = {}
+	return out
 
 
 # ---------------------------------------------------------------- 读写

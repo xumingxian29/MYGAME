@@ -1,12 +1,13 @@
 class_name StartMenu
 extends CanvasLayer
 
-## 开局菜单：选职业 + 选难度 + 输入昵称，或直接点选本机已有玩家。
+## 开局菜单：选职业 + 选难度 + 选章节 + 输入昵称，或直接点选本机已有玩家。
 ## process_mode = ALWAYS，所以 get_tree().paused 时仍能打字、点按钮。
-## 只负责收集"昵称 + 职业 + 难度"，通过 started 信号回传给 Game，不碰任何游戏规则。
+## 只负责收集"昵称 + 职业 + 难度 + 章节"，通过 started 信号回传给 Game，不碰任何游戏规则。
 
 ## mode: 0 = 故事（十幕 + 王座厅 + 结局），1 = 无尽（门数无上限，走到死为止）
-signal started(player_name: String, hero: int, difficulty: int, mode: int)
+## chapter: 0/1/2 = 故事模式从第几章起；-1 = 不分段跑完整十幕（无尽传 -1）
+signal started(player_name: String, hero: int, difficulty: int, mode: int, chapter: int)
 
 const PANEL_WIDTH: float = 640.0
 ## 面板上下与视口边缘的最小留白。面板高度 = 视口高 - 2×这个值，
@@ -37,6 +38,11 @@ var _difficulty: int = Difficulty.DEFAULT
 ## web_pause_check / web_mobile_shot 的点击坐标就要重新标定，540 高也更挤。
 var _mode: int = 0
 var _mode_buttons: Array[Button] = []
+## 章节三选一。默认选中"已解锁的最新章"——打完第 1 章的人下次进来
+## 应该直接续第 2 章，而不是被迫从头再打一遍。
+var _chapter: int = 0
+var _unlocked_chapter: int = 1
+var _chapter_buttons: Array[Button] = []
 var _hero: int = HeroClass.WARRIOR
 ## 触屏模式下换操作说明，并且不自动抢焦点（一进菜单就弹软键盘会挡住半屏）
 var _touch_mode: bool = false
@@ -145,6 +151,7 @@ func _build() -> void:
 	_select_hero(HeroClass.WARRIOR)
 	_select_difficulty(_difficulty)
 	_select_mode(_mode)
+	_select_chapter(_chapter)
 
 
 ## 音效开关。放在菜单而不是战斗中：战斗里没人会停下来找静音键，
@@ -232,6 +239,10 @@ func _build_difficulty_picker() -> void:
 	info_row.add_child(_difficulty_desc)
 	for i in range(2):
 		info_row.add_child(_make_mode_button(i))
+	# 章节按钮也塞进这一行：面板 540 高已经压过一轮，
+	# 多一行就会把"开始游戏"推下屏（web 点击坐标也要跟着重标）。
+	for i in range(Chapter.COUNT):
+		info_row.add_child(_make_chapter_button(i))
 
 
 func _make_difficulty_button(index: int) -> Button:
@@ -301,6 +312,40 @@ func _select_mode(index: int) -> void:
 			color, 6, 2 if selected else 1))
 		_mode_buttons[i].add_theme_color_override("font_color",
 			Color(1.0, 0.92, 0.72) if selected else Color(0.6, 0.67, 0.8))
+	# 无尽模式没有章节，按钮收起但保留节点：切回故事时状态还在
+	for button in _chapter_buttons:
+		button.visible = _mode == 0
+
+
+func _make_chapter_button(index: int) -> Button:
+	var button := Button.new()
+	button.custom_minimum_size = Vector2(38, 26)
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.add_theme_font_override("font", UiKit.font())
+	button.add_theme_font_size_override("font_size", 12)
+	button.pressed.connect(_ui_sound)
+	button.pressed.connect(_select_chapter.bind(index))
+	_chapter_buttons.append(button)
+	return button
+
+
+func _select_chapter(index: int) -> void:
+	_chapter = clampi(index, 0, maxi(0, _unlocked_chapter - 1))
+	for i in range(_chapter_buttons.size()):
+		var button: Button = _chapter_buttons[i]
+		var locked: bool = i >= _unlocked_chapter
+		var selected: bool = i == _chapter and not locked
+		button.disabled = locked
+		button.text = "章%d" % (i + 1) if not locked else "锁%d" % (i + 1)
+		button.tooltip_text = Chapter.title_of(i) + (
+			" · 通关上一章解锁" if locked else " · 从这里开始")
+		var accent: Color = Color(0.55, 0.86, 0.70) if selected else Color(0.52, 0.60, 0.76)
+		button.add_theme_stylebox_override("normal", UiKit.flat(
+			Color(0.16, 0.22, 0.18) if selected else Color(0.08, 0.10, 0.15),
+			accent, 6, 2 if selected else 1))
+		button.add_theme_color_override("font_color", accent)
+		button.add_theme_color_override("font_disabled_color", Color(0.36, 0.40, 0.48))
 
 
 ## 左列放输入与开始按钮，右列放战绩榜：竖着排会超出 648 的画面高度
@@ -483,6 +528,11 @@ func open(default_name: String, players: Array[Dictionary], hero: int = HeroClas
 	_select_hero(hero)
 	_select_difficulty(difficulty)
 	_select_mode(mode)
+	# 默认续最新解锁章。榜单点选别的昵称会直接开局，锁状态由 Game 侧
+	# 按真实昵称再夹一次，不会出现越级进第 3 章。
+	_unlocked_chapter = int(ScoreBoard.progress_of(default_name)["chapter"])
+	_chapter = _unlocked_chapter - 1
+	_select_chapter(_chapter)
 	_input.text = default_name
 	# 没有软键盘可用时才亮出"随机"按钮，正常桌面端和开了软键盘的手机都看不到它
 	if _random_btn != null:
@@ -566,8 +616,16 @@ func _make_row(rank: int, entry: Dictionary) -> Button:
 	score_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(score_label)
 
-	var runs_label := UiKit.label("%d 局" % int(entry["runs"]), 11, Color(0.58, 0.65, 0.78))
-	runs_label.custom_minimum_size = Vector2(42, 0)
+	# 榜单双口径（11/29 拍板）：续关成绩也进同一张榜，但标出最高分从哪章来；
+	# "全"= 从头一口气打通。独立计数放在 tooltip 里，手机上靠结算面板看。
+	var source: int = int(entry.get("best_source_chapter", 0))
+	var mark: String = "全" if source == 0 else "%d章" % (source + 1)
+	var runs_label := UiKit.label("%d局·%s" % [int(entry["runs"]), mark], 11, Color(0.58, 0.65, 0.78))
+	runs_label.tooltip_text = "最高分来源：%s · 一口气通关 %d 次" % [
+		"从第 1 幕一口气打通" if source == 0 else "从第 %d 章续关" % (source + 1),
+		int(entry.get("full_runs", 0)),
+	]
+	runs_label.custom_minimum_size = Vector2(66, 0)
 	runs_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	runs_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(runs_label)
@@ -581,7 +639,8 @@ func _start_with(raw: String) -> void:
 	# 只在真的开局时才写存档：光在菜单里点来点去不该改"上次选择"，
 	# 否则玩家点开菜单、换了个档又退出，下次进来看到的就不是上次玩的那一档了。
 	ScoreBoard.set_last_difficulty(_difficulty)
-	started.emit(ScoreBoard.sanitize(raw), _hero, _difficulty, _mode)
+	started.emit(ScoreBoard.sanitize(raw), _hero, _difficulty, _mode,
+		_chapter if _mode == 0 else -1)
 
 
 func _on_start_pressed() -> void:

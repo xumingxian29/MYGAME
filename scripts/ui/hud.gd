@@ -19,6 +19,9 @@ signal portal_cancelled
 ## HUD 不知道玩家有多少钱，也不该知道。
 signal shop_buy(index: int)
 signal shop_closed
+## 章末结算的两颗按钮。HUD 只报告选择，回菜单还是继续下一章由 Game 决定。
+signal chapter_continue
+signal chapter_exit
 
 const VIGNETTE_SHADER: Shader = preload("res://scripts/ui/damage_vignette.gdshader")
 
@@ -959,9 +962,14 @@ func show_game_over(result: Dictionary) -> void:
 
 	# 难度并进"玩家"这一行而不是另起一行：结算面板在 844×390 手机上高度已经贴边，
 	# 每多一行都要重排一次留边。玩家看到"轻松"两个字就够了，不需要整段说明。
-	var who := _make_label("玩家 %s · %s" % [
+	var who_text: String = "玩家 %s · %s" % [
 		str(profile["name"]), Difficulty.name_of(int(result.get("difficulty", Difficulty.NORMAL))),
-	], _panel_f(15), Color(0.78, 0.85, 0.96))
+	]
+	# 续关标记并进已有行：榜单两个口径并存，玩家得看得懂这次成绩从哪章来
+	var chapter_name: String = str(result.get("chapter_name", ""))
+	if not chapter_name.is_empty():
+		who_text += " · %s续关" % chapter_name
+	var who := _make_label(who_text, _panel_f(15), Color(0.78, 0.85, 0.96))
 	who.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_panel_box.add_child(who)
 
@@ -1074,11 +1082,18 @@ func show_victory(result: Dictionary) -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_panel_box.add_child(title)
 
-	var sub := _make_label("第 %d 幕 · 王座厅　·　守门人 %d/%d · %s" % [
-		int(result.get("acts", Story.ACT_COUNT)), int(result.get("bosses", 0)),
-		int(result.get("bosses", 0)),
+	var sub_parts: Array[String] = [
+		"第 %d 幕 · 王座厅" % int(result.get("acts", Story.ACT_COUNT)),
+		"守门人 %d/%d" % [int(result.get("bosses", 0)), int(result.get("bosses", 0))],
 		Difficulty.name_of(int(result.get("difficulty", Difficulty.NORMAL))),
-	], _panel_f(14), Color(0.86, 0.88, 0.96))
+	]
+	if bool(result.get("full_run", false)):
+		sub_parts.append("一口气通关")
+	else:
+		var from_chapter: String = str(result.get("chapter_name", ""))
+		if not from_chapter.is_empty():
+			sub_parts.append("%s续关" % from_chapter)
+	var sub := _make_label(" · ".join(sub_parts), _panel_f(14), Color(0.86, 0.88, 0.96))
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_panel_box.add_child(sub)
 
@@ -1150,8 +1165,9 @@ func show_victory(result: Dictionary) -> void:
 	best_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_panel_box.add_child(best_label)
 
-	var count := _make_label("第 %d 次逃出城堡 · 累计击杀 %d" % [
-		int(profile.get("victories", 1)), int(profile["total_kills"]),
+	var count := _make_label("第 %d 次逃出 · 一口气 %d 次 · 击杀 %d" % [
+		int(profile.get("victories", 1)), int(profile.get("full_runs", 0)),
+		int(profile["total_kills"]),
 	], _panel_f(13), Color(1.0, 0.82, 0.58))
 	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_panel_box.add_child(count)
@@ -1239,6 +1255,67 @@ func _make_action_button(text: String, accent: Color, callback: Callable) -> But
 	button.pressed.connect(_ui_sound)
 	button.pressed.connect(callback)
 	return button
+
+
+## 章末结算。复用同一块 _panel，但按钮是"继续/退出"而不是结算页的"重来/换人"。
+## 刻意只放三行统计：这一屏出现在一局中间，玩家想的是"要不要接着打"，
+## 不是复盘上一章的分数明细——而且 540 高面板的留边断言很紧，多一行就贴边。
+func show_chapter_clear(result: Dictionary) -> void:
+	_clear_panel()
+	_panel.custom_minimum_size = Vector2(540, 0)
+	_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.38, 0.70, 0.56, 0.72)))
+
+	var title := _make_label(str(result.get("chapter_title", "本章通关")),
+		_panel_f(30), Color(0.72, 1.0, 0.82))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_panel_box.add_child(title)
+
+	var sub := _make_label("进度已保存 · 走到第 %d 幕" % int(result.get("stage", 0)),
+		_panel_f(14), Color(0.82, 0.94, 0.88))
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_panel_box.add_child(sub)
+
+	var next_title: String = str(result.get("next_title", ""))
+	if not next_title.is_empty():
+		var next := _make_label("下一章：%s" % next_title, _panel_f(14), Color(0.72, 0.80, 0.94))
+		next.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_panel_box.add_child(next)
+
+	_panel_box.add_child(_divider())
+	_panel_box.add_child(_stat_row("击杀", "%d 只 · 精英 %d" % [
+		int(result.get("kills", 0)), int(result.get("elite_kills", 0)),
+	], "", Color(0.9, 0.82, 0.72)))
+	_panel_box.add_child(_stat_row("存活", str(result.get("time_text", "0:00")),
+		"", Color(0.78, 0.88, 0.98)))
+	_panel_box.add_child(_stat_row("成长", "Lv.%d" % int(result.get("level", 1)),
+		"", Color(0.82, 0.94, 0.82)))
+
+	var total := _make_label("本章得分 %d%s" % [int(result.get("score", 0)),
+		" · 新纪录！" if bool(result.get("is_best", false)) else ""],
+		_panel_f(16), Color(1.0, 0.9, 0.58))
+	total.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_panel_box.add_child(total)
+
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 12)
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_child(_make_action_button("继续下一章", Color(0.36, 0.70, 0.54), chapter_continue.emit))
+	buttons.add_child(_make_action_button("回主菜单", Color(0.42, 0.48, 0.60), chapter_exit.emit))
+	_panel_box.add_child(buttons)
+
+	if not _touch_mode:
+		var hint := _make_label("快捷键：Enter 继续　ESC 回主菜单", 13, Color(0.62, 0.7, 0.84))
+		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_panel_box.add_child(hint)
+
+	_dim.visible = true
+	_panel.visible = true
+
+
+func hide_chapter_clear() -> void:
+	_panel.visible = false
+	if not _pause_panel.visible:
+		_dim.visible = false
 
 
 func clear_overlays() -> void:

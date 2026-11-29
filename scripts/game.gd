@@ -8,7 +8,13 @@ extends Node2D
 ## CONFIRM / SHOP 同属"整棵树冻结、HUD 面板可点"，靠状态名区分弹的是哪一块。
 ## STORY / VICTORY 追加在末尾：同样冻结世界，但走的是另一套界面
 ## （剧情屏 / 胜利结算）。旧值一个都不许动，shell 那边按数字判断状态。
-enum State { MENU, PLAYING, LEVEL_UP, GAME_OVER, PAUSED, CONFIRM, SHOP, STORY, VICTORY }
+enum State {
+	MENU, PLAYING, LEVEL_UP, GAME_OVER, PAUSED,
+	CONFIRM, SHOP, STORY, VICTORY,
+	## 章末结算。排在末尾：Web 外壳与 dev/ 自检都按数字判断前几个状态，
+	## 插在中间会让整条链路错位。
+	CHAPTER_CLEAR,
+}
 
 ## 本章内的节奏：前 GRACE_TIME 秒维持最轻压力，再在 RAMP_TIME 秒内平滑升到最重。
 ## **读的是 _stage_time 而不是 _elapsed**：十幕一局 30 分钟，用全局秒数的话
@@ -469,6 +475,16 @@ var difficulty: int = Difficulty.NORMAL
 ## 本局模式，默认故事（自检口径）。见 MODE_STORY / MODE_ENDLESS 注释：
 ## 无尽不改任何数值表，只让"第十扇门之后"那条分支永不成立。
 var game_mode: int = MODE_STORY
+## 本局是否启用章节分段。-1 = 不分段，从第 1 幕一口气跑完十幕（默认，自检与台架口径）；
+## 0/1/2 = 从第几章起，章末会写快照 + 弹章节结算。
+## 默认值故意不是 0：dev/ 下三十多处两参 _on_menu_started 无法区分"显式传 0"和"省略参数"，
+## 只要默认落在合法章号上，run_check 的十门循环就会在第四门被章节面板打断。
+var _start_chapter: int = -1
+## 是否从第 1 章一路连续推进到终章。回菜单重新选章会断链，
+## 只有连续通关三章才算"一口气打通"（榜单第二个口径）。
+var _chapter_chain: bool = true
+## 章末结算面板的数据，由 _on_chapter_boundary 备好，HUD 只读
+var _chapter_result: Dictionary = {}
 ## 外部打断导致的暂停原因："portrait"（竖屏）/ "hidden"（切后台）。
 ## 用一个集合而不是几个 bool：手机可以同时"竖屏 + 切后台"，
 ## 只解除其中一个时游戏不该突然跑起来。
@@ -615,6 +631,8 @@ func _build_hud() -> void:
 	# 暂停键与暂停面板里的"继续"共用同一条信号：语义是"切换"，不是"暂停"。
 	hud.pause_toggled.connect(_on_pause_toggled)
 	hud.portal_confirmed.connect(_confirm_portal)
+	hud.chapter_continue.connect(_on_chapter_continue)
+	hud.chapter_exit.connect(_on_chapter_exit)
 	hud.portal_cancelled.connect(_cancel_portal)
 	hud.shop_buy.connect(_on_shop_buy)
 	hud.shop_closed.connect(_close_shop)
@@ -730,8 +748,11 @@ func _on_story_finished(_skipped: bool) -> void:
 			# 开局那一段：横幅与新手提示都要等剧情播完再出，
 			# 否则它们在剧情屏背后放完，玩家一个字都看不到
 			_apply_stage_look(Stage.at(_stage_index))
-			hud.show_banner(Story.title(0), Story.beat(0), Story.tint(0), false)
-			if tutorial != null:
+			# 续关时横幅要报真实幕号：原来硬编码第 0 幕，从第 5 幕进来会写着"第一幕"。
+			hud.show_banner(Story.title(act_index), Story.beat(act_index),
+				Story.tint(act_index), false)
+			# 移动教程只在真开局播；从第 2/3 章续关的人已经会走了
+			if tutorial != null and act_index == 0:
 				tutorial.reset_session()
 				tutorial.notify("move",
 					"WASD / 方向键 移动 · 攻击是自动的，专心走位就行",
@@ -758,7 +779,7 @@ func _open_menu() -> void:
 	if tutorial != null:
 		tutorial.flush()
 	start_menu.open(ScoreBoard.last_player(), ScoreBoard.list_players(), _last_hero,
-		_touch_mode, ScoreBoard.last_difficulty())
+		_touch_mode, ScoreBoard.last_difficulty(), game_mode)
 
 
 ## diff 默认 NORMAL 是**故意的**：dev/ 下 484 项自检都用两参调用，量的是裸曲线，
@@ -766,12 +787,20 @@ func _open_menu() -> void:
 ## 玩家走菜单（三参，默认 Difficulty.DEFAULT = 轻松），台架 bot 显式传同一档。
 ## 死亡后 R 重开不经过这里，difficulty 保持上一局的值——换难度要回菜单。
 func _on_menu_started(player_name: String, hero: int, diff: int = Difficulty.NORMAL,
-		mode: int = MODE_STORY) -> void:
+		mode: int = MODE_STORY, chapter: int = -1) -> void:
 	_hero = clampi(hero, 0, HeroClass.COUNT - 1)
 	_last_hero = _hero
 	difficulty = Difficulty.clamp_index(diff)
 	game_mode = MODE_ENDLESS if mode == MODE_ENDLESS else MODE_STORY
 	_profile = ScoreBoard.load_profile(player_name)
+	# 章节只能选已解锁的：菜单上锁章按钮是灰的，这里是第二道防线
+	# （存档被手改、或旧菜单状态残留时不会越级进第 3 章）。
+	if chapter >= 0 and game_mode == MODE_STORY:
+		var unlocked: int = int(ScoreBoard.progress_of(player_name)["chapter"])
+		_start_chapter = maxi(0, mini(chapter, unlocked - 1))
+	else:
+		_start_chapter = -1
+	_chapter_chain = _start_chapter <= 0
 	start_menu.close()
 	_begin_run()
 
@@ -809,9 +838,12 @@ func _begin_run() -> void:
 	_boss_grace = 0.0
 	_awaiting_portal = false
 	_portals.clear()
-	_floor = 0
+	# 章节起点：默认（_start_chapter=-1）时 chapter=0，与改动前的全 0 完全一致。
+	var chapter: int = maxi(0, _start_chapter) if game_mode == MODE_STORY else 0
+	var start_act: int = Chapter.START_ACT[chapter]
+	_floor = start_act
 	_gate_bias = 1.0
-	_portal_count = 0
+	_portal_count = start_act
 	_gate_trail.clear()
 	_last_choice = ""
 	_ending = ""
@@ -822,7 +854,7 @@ func _begin_run() -> void:
 	_victory = false
 	_story_open = false
 	_story_after = ""
-	_stage_index = 0
+	_stage_index = start_act
 	_stage_time = 0.0
 	_cleared = false
 	_card_delay = 0.0
@@ -850,12 +882,194 @@ func _begin_run() -> void:
 	# 小地图换底图。墙和地板只在换图时变，每帧重画 432 个格子纯属浪费。
 	if hud != null:
 		hud.setup_minimap(maze)
-	_map_index = 0
-	# 不直接进 PLAYING：先播第一幕。剧情期间整棵树冻结，
+	_map_index = start_act
+	# 不直接进 PLAYING：先播这一章的第一幕。剧情期间整棵树冻结，
 	# 横幅与新手提示都在剧情播完之后才出（见 _on_story_finished），
 	# 否则它们会在剧情屏背后放完，玩家一个字都看不到。
-	_play_story(0, "start")
+	_play_story(start_act, "start")
 	_update_hud()
+
+
+# ---------------------------------------------------------------- 章节分段
+
+func chapter_flow_active() -> bool:
+	return _start_chapter >= 0 and game_mode == MODE_STORY
+
+
+## 从第 2/3 章开局时，把上一章末的角色状态接回来。
+## 只恢复"玩家能看见的成长"：等级/经验/金币/卡加成/武器格数/血量/账本。
+## 不恢复敌人、迷宫、掉落——那些是一次性场景，下一章本来就该是新图。
+func _restore_chapter_snapshot() -> void:
+	if game_mode != MODE_STORY or _start_chapter <= 0 or not is_instance_valid(player):
+		return
+	var who: String = str(_profile.get("name", ScoreBoard.DEFAULT_NAME))
+	var progress: Dictionary = ScoreBoard.progress_of(who)
+	if int(progress["chapter"]) <= _start_chapter:
+		return
+	var snap: Dictionary = progress["snapshot"]
+	if snap.is_empty():
+		return
+	_level = maxi(1, int(snap.get("level", 1)))
+	_xp = maxi(0, int(snap.get("xp", 0)))
+	_xp_total = maxi(0, int(snap.get("xp_total", 0)))
+	_xp_need = maxi(1, int(snap.get("xp_need", 6)))
+	_next_card_level = maxi(FIRST_CARD_LEVEL, int(snap.get("next_card_level", FIRST_CARD_LEVEL)))
+	_gold = maxi(0, int(snap.get("gold", 0)))
+	_breach = maxi(0, int(snap.get("breach", 0)))
+	_kills = maxi(0, int(snap.get("kills", 0)))
+	_elite_kills = maxi(0, int(snap.get("elite_kills", 0)))
+	_boss_kills = maxi(0, int(snap.get("boss_kills", 0)))
+	_elapsed = maxf(0.0, float(snap.get("elapsed", 0.0)))
+	var raw: Dictionary = snap.get("stat_raw", {})
+	for id in raw.keys():
+		_stat_raw[str(id)] = float(raw[id])
+	_recompute_stats()
+	# 血蓝按快照绝对值覆盖：_recompute_stats 会按旧血量补"上限增长差"，
+	# 续关不该再白拿一次这个补差。
+	player.health = clampf(float(snap.get("health", player.max_health)), 1.0, player.max_health)
+	player.health_changed.emit(player.health, player.max_health)
+	player.mana = clampf(float(snap.get("mana", 0.0)), 0.0, player.max_mana)
+	player.mana_changed.emit(player.mana, player.max_mana)
+	# 计数类武器不进 stat_raw（它们走 _apply_upgrade 的整数分支）
+	var bullet: BulletWeapon = player.bullet_weapon
+	if bullet != null:
+		bullet.projectiles_per_shot = clampi(int(snap.get("bullet_projectiles", 1)), 1, 8)
+		bullet.pierce = maxi(0, int(snap.get("bullet_pierce", 1)))
+	var orbit: OrbitWeapon = player.orbit_weapon
+	if orbit != null:
+		orbit.blades = clampi(int(snap.get("orbit_blades", 0)), 0, 8)
+	var boomerang: BoomerangWeapon = player.boomerang_weapon
+	if boomerang != null:
+		boomerang.count = clampi(int(snap.get("boomerang_count", 0)), 0, 6)
+	# 账本跨章续上：Story.resolve_ending 的 MIXED_MAX=3，不续的话
+	# 第 2/3 章只有三票，五个结局里永远只剩"杂色"一个可达。
+	_gate_trail.clear()
+	var trail: Dictionary = progress["trail"]
+	for key in trail.keys():
+		_gate_trail[str(key)] = int(trail[key])
+	_last_choice = str(progress["last_choice"])
+	if hud != null:
+		hud.set_gold(_gold)
+		hud.set_breach(_breach)
+
+
+## 章末快照。存的是"下一章开局时该是什么样"，不是可恢复的完整现场。
+func _capture_chapter_snapshot() -> Dictionary:
+	var bullet: BulletWeapon = player.bullet_weapon if is_instance_valid(player) else null
+	var orbit: OrbitWeapon = player.orbit_weapon if is_instance_valid(player) else null
+	var boomerang: BoomerangWeapon = player.boomerang_weapon if is_instance_valid(player) else null
+	return {
+		"level": _level,
+		"xp": _xp,
+		"xp_total": _xp_total,
+		"xp_need": _xp_need,
+		"next_card_level": _next_card_level,
+		"gold": _gold,
+		"breach": _breach,
+		"kills": _kills,
+		"elite_kills": _elite_kills,
+		"boss_kills": _boss_kills,
+		"elapsed": _elapsed,
+		"health": player.health if is_instance_valid(player) else 0.0,
+		"max_health": player.max_health if is_instance_valid(player) else 0.0,
+		"mana": player.mana if is_instance_valid(player) else 0.0,
+		"move_speed": player.move_speed if is_instance_valid(player) else 0.0,
+		"bullet_projectiles": bullet.projectiles_per_shot if bullet != null else 1,
+		"bullet_pierce": bullet.pierce if bullet != null else 1,
+		"orbit_blades": orbit.blades if orbit != null else 0,
+		"boomerang_count": boomerang.count if boomerang != null else 0,
+		"stat_raw": _stat_raw.duplicate(),
+	}
+
+
+## 过第 4 / 7 扇门时调用：解锁下一章、写快照、把这一段成绩记进榜单。
+## 不算胜利、不写结局、不加 victories——那三个是"走出城堡"才有的待遇。
+func _on_chapter_boundary() -> void:
+	if not chapter_flow_active():
+		return
+	var who: String = str(_profile.get("name", ScoreBoard.DEFAULT_NAME))
+	var progress: Dictionary = ScoreBoard.progress_of(who)
+	var next_chapter: int = Chapter.next_of_gate(_portal_count)
+	if next_chapter >= 0:
+		progress["chapter"] = maxi(int(progress["chapter"]), next_chapter + 1)
+		var cleared: Array[int] = progress["cleared"]
+		var done: int = next_chapter - 1
+		if not cleared.has(done):
+			cleared.append(done)
+			cleared.sort()
+		progress["cleared"] = cleared
+	progress["best_floor"] = maxi(int(progress["best_floor"]), _map_index + 1)
+	progress["snapshot"] = _capture_chapter_snapshot()
+	progress["trail"] = _gate_trail.duplicate()
+	progress["last_choice"] = _last_choice
+	ScoreBoard.set_progress(who, progress)
+
+	var breakdown: Dictionary = Score.compute(_kills, _elite_kills, _elapsed,
+		_level, _xp_total, false, false)
+	var outcome: Dictionary = ScoreBoard.submit(who, {
+		"score": int(breakdown["total"]),
+		"kills": _kills,
+		"elite_kills": _elite_kills,
+		"level": _level,
+		"xp_total": _xp_total,
+		"elapsed": _elapsed,
+		"stage": _map_index,
+		"cleared": false,
+		"victory": false,
+		"chapter": _start_chapter,
+		"full_run": false,
+	})
+	_profile = outcome["profile"]
+	_chapter_result = {
+		"chapter_index": _start_chapter,
+		"chapter_title": Chapter.title_of(_start_chapter),
+		"next_title": Chapter.title_of(next_chapter) if next_chapter >= 0 else "",
+		"kills": _kills,
+		"elite_kills": _elite_kills,
+		"level": _level,
+		"elapsed": _elapsed,
+		"time_text": _time_text(),
+		"stage": _map_index + 1,
+		"score": int(breakdown["total"]),
+		"profile": _profile,
+		"is_best": outcome["is_best"],
+	}
+
+
+## 弹章末结算。story_enabled=false（台架/截图台架）时直接返回 false，
+## 让穿门流程按原来的顺序继续播剧情——台架因此量到的仍是完整十幕曲线。
+func _open_chapter_clear() -> bool:
+	if not story_enabled or hud == null:
+		return false
+	_state = State.CHAPTER_CLEAR
+	hud.clear_overlays()
+	if touch != null:
+		touch.set_active(false)
+	_sync_pause()
+	hud.show_chapter_clear(_chapter_result)
+	return true
+
+
+func _on_chapter_continue() -> void:
+	if _state != State.CHAPTER_CLEAR:
+		return
+	hud.hide_chapter_clear()
+	_state = State.PLAYING
+	if touch != null:
+		touch.set_active(true)
+	_sync_pause()
+	# 快照是章末那一刻写的：这一刻的角色状态就是下一章的起点，
+	# 不需要再恢复一次（恢复一次反而会把 elapsed 之类的累计量又盖回去）。
+	_play_story(_portal_count, "portal")
+
+
+func _on_chapter_exit() -> void:
+	if _state != State.CHAPTER_CLEAR:
+		return
+	hud.hide_chapter_clear()
+	# 回菜单再选章 = 断链，之后即便从第 1 章重打也不算"一口气"
+	_chapter_chain = false
+	_open_menu()
 
 
 func _clear_world() -> void:
@@ -900,6 +1114,9 @@ func _spawn_player() -> void:
 	hud.set_mana(player.mana, player.max_mana)
 	# 出厂值必须在"武器已经按职业装配好、还没有任何卡生效"的这一刻抓
 	_capture_stat_bases()
+	# 续关：账本空了就没有加成，所以恢复必须排在抓出厂值之后。
+	# 默认开局（_start_chapter=-1）这里直接返回，一行都不改。
+	_restore_chapter_snapshot()
 
 
 ## 蓝满只在"第一次"值得提示：之后玩家已经知道技能键在哪，
@@ -1645,6 +1862,8 @@ func _on_victory() -> void:
 		"cleared": true,
 		"victory": true,
 		"ending": _ending,
+		"chapter": maxi(0, _start_chapter),
+		"full_run": _chapter_chain,
 	})
 	_profile = outcome["profile"]
 	hud.set_score(str(_profile["name"]), int(breakdown["total"]), int(_profile["best"]["score"]))
@@ -1665,6 +1884,10 @@ func _on_victory() -> void:
 	result["ending"] = _ending
 	# 难度写进结算：轻松档通关和硬核档通关不是同一件事，玩家得看得出来。
 	result["difficulty"] = difficulty
+	# 章节与"一口气"两个口径并存：续关也能进榜，但从头打通单独计数。
+	result["chapter"] = maxi(0, _start_chapter)
+	result["chapter_name"] = Chapter.name_of(maxi(0, _start_chapter)) if chapter_flow_active() else ""
+	result["full_run"] = _chapter_chain
 	hud.show_victory(result)
 
 
@@ -1832,6 +2055,12 @@ func _confirm_portal() -> void:
 		hud.show_banner("第 %d 幕" % (_portal_count + 1),
 			"更深一层 · %s" % str(Stage.at(_stage_index)["subtitle"]),
 			Story.tint(Story.ACT_COUNT - 1), false)
+	elif chapter_flow_active() and Chapter.is_boundary(_portal_count):
+		# 章末：先写存档和成绩，再交给玩家选"继续/退出"。
+		# 点继续才播下一幕剧情，这样结算面板不会被剧情屏盖住。
+		_on_chapter_boundary()
+		if not _open_chapter_clear():
+			_play_story(_portal_count, "portal")
 	else:
 		_play_story(_portal_count, "portal")
 
@@ -2815,6 +3044,8 @@ func _on_player_died() -> void:
 		"elapsed": _elapsed,
 		"stage": _stage_index,
 		"cleared": _cleared,
+		"chapter": maxi(0, _start_chapter),
+		"full_run": false,
 	})
 	_profile = outcome["profile"]
 	hud.set_score(str(_profile["name"]), int(breakdown["total"]), int(_profile["best"]["score"]))
@@ -2841,6 +3072,9 @@ func _on_player_died() -> void:
 	result["cleared"] = _cleared
 	result["death_cause"] = _death_cause
 	result["difficulty"] = difficulty
+	result["chapter"] = maxi(0, _start_chapter)
+	result["chapter_name"] = Chapter.name_of(maxi(0, _start_chapter)) if chapter_flow_active() else ""
+	result["full_run"] = false
 	hud.show_game_over(result)
 
 
@@ -2876,6 +3110,12 @@ func _input(event: InputEvent) -> void:
 		State.SHOP:
 			if key_event.keycode == KEY_ESCAPE or key_event.keycode == KEY_P:
 				_close_shop()
+		State.CHAPTER_CLEAR:
+			# 和面板两颗按钮一一对应：Enter 接着打，ESC/P 收工回菜单
+			if key_event.keycode == KEY_ENTER:
+				_on_chapter_continue()
+			elif key_event.keycode == KEY_ESCAPE or key_event.keycode == KEY_P:
+				_on_chapter_exit()
 		State.LEVEL_UP:
 			if key_event.keycode >= KEY_1 and key_event.keycode <= KEY_9:
 				_choose(key_event.keycode - KEY_1)
