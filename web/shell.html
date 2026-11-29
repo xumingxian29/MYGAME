@@ -167,6 +167,25 @@
 			display: none;
 		}
 
+		/* 失败时的重试键：移动端弱网下"刷新页面"往往要重新找地址栏，
+		   给一颗按钮比让玩家自己折腾强 */
+		#status-retry {
+			display: block;
+			margin: 16px auto 0;
+			padding: 10px 26px;
+			background-color: #7d2b33;
+			border: 1px solid #b8434f;
+			border-radius: 8px;
+			color: #ffe3e5;
+			font-family: inherit;
+			font-size: 14px;
+			cursor: pointer;
+		}
+
+		#status-retry:active {
+			background-color: #9d3641;
+		}
+
 		#status.notice #status-notice {
 			display: block;
 		}
@@ -322,7 +341,7 @@
 
 	<!-- 进度坞独立于 #status：它固定贴底，任何方向、任何画面比例都在屏内 -->
 	<div id="loadbar">
-		<div id="status-hint">首次加载约 6MB（已压缩），之后走浏览器缓存</div>
+		<div id="status-hint">首次加载约 12MB（已压缩），之后从缓存进入</div>
 		<progress id="status-progress"></progress>
 		<div id="status-percent"></div>
 	</div>
@@ -343,6 +362,9 @@
 			const rotateSubline = document.querySelector('#rotate .subline');
 
 			let initializing = true;
+			/* 进度文案所处的阶段：'download' 下载中 / 'boot' 数据下完、引擎还在起。
+			   两档分开是因为 100% 之后还有一段没有进度的等待，文案不能一直停在 100%。 */
+			let percentPhase = '';
 			/* 引擎是否已经起来了。竖屏层的文案要分两档：
 			   加载中不能写"已暂停"（那时游戏还没开始），加载完才说暂停。 */
 			let loaded = false;
@@ -535,6 +557,17 @@
 					msg += '未知错误，请刷新页面重试。';
 				}
 				statusNotice.textContent = msg;
+				// 失败后必须给出口：移动端没有地址栏可刷新，重进一次要从头找链接
+				if (!document.getElementById('status-retry')) {
+					const retry = document.createElement('button');
+					retry.id = 'status-retry';
+					retry.type = 'button';
+					retry.textContent = '重新加载';
+					retry.addEventListener('click', function () {
+						location.reload();
+					});
+					statusNotice.appendChild(retry);
+				}
 				statusOverlay.classList.add('notice');
 				// 报错必须能被看见：竖屏提示层和进度坞一起收起（CSS 里也有同样的规则，
 				// 这里再标一次是因为竖屏提示层靠媒体查询显示，行内样式更硬）
@@ -561,6 +594,21 @@
 				refreshRotateCopy();
 			}
 
+			// 弱网预期管理：12MB 在 3G 上要一两分钟，不提前说一句会被当成卡死。
+			// Network Information API 只有 Android Chrome 支持，取不到就沿用默认文案。
+			(function explainSlowNetwork() {
+				const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+				if (!conn) {
+					return;
+				}
+				const hint = document.getElementById('status-hint');
+				const type = conn.effectiveType || '';
+				const slow = conn.saveData || type === 'slow-2g' || type === '2g' || type === '3g';
+				if (hint && slow) {
+					hint.textContent = '当前网络较慢，首次加载需要一两分钟；切到 WiFi 会快很多';
+				}
+			}());
+
 			if (!checkWebGL2()) {
 				displayFailureNotice('缺少 WebGL2 支持。');
 				return;
@@ -581,13 +629,27 @@
 						statusProgress.value = current;
 						statusProgress.max = total;
 						const pct = Math.floor(current / total * 100);
+						if (pct >= 100) {
+							// 数据下完了，但引擎还要编译 wasm、建首场景。
+							// 实测这段在慢 4G + 中端机上有 9 秒左右，继续显示
+							// "100%" 会让人以为卡死——换成阶段文案。
+							if (percentPhase !== 'boot') {
+								percentPhase = 'boot';
+								statusPercent.textContent = '正在进入城堡…';
+								if (rotatePercent) {
+									rotatePercent.textContent = '正在进入城堡…';
+								}
+							}
+							return;
+						}
+						percentPhase = 'download';
 						statusPercent.textContent = pct + '%';
 						// 竖屏时进度坞在提示层之上（看得出来），但加一行文字更保险：
 						// 有些浏览器会把 fixed 元素挡在软键盘/工具栏后面
 						if (rotatePercent) {
 							rotatePercent.textContent = '正在加载 ' + pct + '%';
 						}
-					} else {
+					} else if (percentPhase !== 'boot') {
 						// 引擎初始化阶段没有总量，进度条改为不确定态
 						statusProgress.removeAttribute('value');
 						statusProgress.removeAttribute('max');

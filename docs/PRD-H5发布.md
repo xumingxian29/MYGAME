@@ -1746,3 +1746,55 @@ DisplayServer.virtual_keyboard_show(_input.text, rect, KEYBOARD_TYPE_DEFAULT, _i
   空昵称退回默认名）；全量 27 脚本全绿。
 - `dev/menu_shot.gd` 960×540 截图确认「清空」按钮不挤压输入框、不与开始按钮重叠。
 - H5 pck 1699592 已上线，线上三份 Web 脚本全过（手机 / 暂停旋转 / 音频）。
+
+## 26. 首屏加载慢：测量与归因（2026-11-29）
+
+> 反馈："移动端首次打开初始界面太慢了。"完整方案见 `docs/优化方案-首屏加载-1129.md`。
+
+### 26.1 实测（新增 dev/web_load_timeline.mjs）
+
+| 场景 | 首屏 |
+|---|---|
+| 桌面宽带、冷缓存 | 4.5 s |
+| 慢 4G（1.5Mbps / 150ms）+ 4× CPU | **71.9 s** |
+| 二次打开（缓存未过期） | 1.2 s |
+
+慢 4G 下的构成：wasm 传输 **61.4 s（85%）** + 引擎初始化与首场景 9.5 s（13%），
+pck 1.63MB 与 wasm 并行、被完全覆盖。也就是说**优化 pck 动不了大头**。
+
+字节账：`index.wasm` 9.8MB(gzip)/37.7MB、`index.pck` 1.63MB（其中 1.49MB 是字体）、
+`index.js` 68KB，合计 ≈11.5MB。加载文案原本写"约 6MB"，差了一倍。
+
+拆 wasm 段确认没有可剥的东西：`code` 32.9MB + `data` 4.5MB，无 debug 段、
+无 WebGPU/Vulkan 后端。导出配置已是最省（threads/extensions 均关、GL Compatibility）。
+
+唯一的压缩余量在服务器侧：同一份 wasm **brotli q11 = 6.77MB，比 gzip 小 29%**，
+而 GitHub Pages 只给 gzip。
+
+### 26.2 已修：加载层的三处误导（只改 web/shell.html）
+
+1. **100% 后静默 9.1 秒**：实测进度条 0→100% 用 62 s，之后引擎编译+建场景还要 9.1 s，
+   界面上仍是"100%"，观感是卡死。现在跨过 100% 即切「正在进入城堡…」，
+   并用 `percentPhase` 防止后续 0/0 回调把它改回"正在启动引擎…"。
+2. **体积文案说 6MB，实际 11.5MB**：改为 12MB，并注明"之后从缓存进入"。
+3. **失败只能刷新**：错误面板追加「重新加载」按钮（移动端没有地址栏可刷）。
+   另按 `navigator.connection` 的 `effectiveType`/`saveData` 在 3G 及以下提示
+   "首次需要一两分钟，建议 WiFi"。
+
+复跑验证：`THROTTLE=1 node dev/web_load_observe.mjs` 可打印用户屏幕上
+逐条文案变化，实测 99% → 「正在进入城堡…」→ 9.3 s 后加载层移除。
+
+### 26.3 待决策的两条大头（未实施）
+
+- **P1 换托管**：支持 brotli + 就近接入的对象存储/CDN（需备案域名）。
+  11.5MB → 8.3MB，且国内 4G 吞吐通常 1~3MB/s，首屏 60~90 s → **5~15 s**。
+- **P2 引擎瘦身**：自定义模板关掉 3D/navigation/CSG/XR/WebRTC 等模块，
+  wasm 预计降 20~30%，同时缩短那 9.5 s 的初始化。需要 emsdk。
+
+P3 字体转 woff2 已实测可行（fontdata 1.36MB → 1.05MB，字形一一对应），
+P4 Service Worker 用于 iOS 缓存被回收后仍能秒开；两者都待排期。
+
+### 26.4 影响面
+
+本轮只改 HTML 外壳，**没有动任何 GDScript**：全量 27 个自检脚本与 791 项断言不受影响，
+线上 844×390 六项实机断言复验通过。

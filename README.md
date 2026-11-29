@@ -358,3 +358,19 @@ HUD 左上角那五行各说各的，不重复：血/护盾/蓝 → `第 N/10 �
   `Cross-Origin-Opener-Policy` 的静态托管也能直接跑
 - 字体内嵌 `Noto Sans SC` 子集（Web 上 `SystemFont` 会静默退化，必须内嵌）
 - 存档存在浏览器 IndexedDB 的 `/userfs` 下，换设备不同步
+
+## 首屏加载
+
+首次打开要下 **≈11.5MB**（wasm 9.8MB gzip + pck 1.63MB + js 68KB）。实测：
+
+| 场景 | 首屏 |
+|---|---|
+| 桌面宽带冷缓存 | 4.5 s |
+| 慢 4G（1.5Mbps / 150ms）+ 中端 CPU | 71.9 s |
+| 二次打开（缓存内） | 1.2 s |
+
+慢 4G 下 85% 的时间在下 wasm，13% 在引擎初始化。**优化 pck 意义不大**，
+大头只能靠换托管（brotli 能把 wasm 从 9.6MB 压到 6.8MB）或自编引擎裁模块。
+测量脚本 `dev/web_load_timeline.mjs`（加 `THROTTLE=1` 模拟慢网、`WARM=1` 量热缓存），
+逐条文案观察用 `dev/web_load_observe.mjs`。完整归因与方案见
+`docs/优化方案-首屏加载-1129.md`。
