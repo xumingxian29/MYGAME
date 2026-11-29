@@ -20,7 +20,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 const CDP = 'http://127.0.0.1:9222';
-const URL_UNDER_TEST = 'http://127.0.0.1:8123/index.html';
+const URL_UNDER_TEST = process.env.WEB_URL || 'http://127.0.0.1:8123/index.html';
 const OUT_DIR = '.workbuddy';
 
 const PORTRAIT = { width: 390, height: 844 };
@@ -238,11 +238,19 @@ async function main() {
 	check('菜单态 state=MENU', menu && menu.state === S_MENU, 'state=' + (menu && menu.state));
 	check('菜单态本来就是暂停', menu && menu.paused === true, 'paused=' + (menu && menu.paused));
 
-	// ---------- 3. 开局（点击"开始游戏"） ----------
-	// 坐标按截图实测标定：16:9 的画面在 844x390 视口里左右有黑边，
-	// "开始游戏"按钮中心落在视口 (348, 284) 附近。给一个 3x3 的网格兜底。
-	await cdp.shot('web_pause_0_menu');
+	// ---------- 3. 开局（先选模式，再点"开始游戏"） ----------
+	// 第一层是模式选择大卡，点中后 __nsState.layer 从 0 变 1。
+	let layer2 = null;
+	for (const [px, py] of [[420, 95], [350, 95], [490, 95], [420, 110]]) {
+		await cdp.click(px, py);
+		layer2 = await waitState(cdp, (s) => s.state === S_MENU && s.layer === 1, 1200);
+		if (layer2) { log(`  用 (${px}, ${py}) 进第二层`); break; }
+	}
+	check('第一层选模式进第二层', !!layer2, layer2 ? 'layer=1' : '模式卡没点中');
+	await cdp.shot('web_pause_0b_config');
 
+	// 第二层的开始按钮位置没有因分层改变（返回按钮挂在标题行同一行），
+	// 原来的 3x3 网格继续可用。
 	let started = null;
 	const candidates = [[348, 284]];
 	for (const dy of [-14, 0, 14]) {

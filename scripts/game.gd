@@ -499,6 +499,13 @@ var _web_pause_cb: JavaScriptObject = null
 var _web_last_state: int = -1
 var _web_last_paused: bool = false
 var _web_last_reasons: String = ""
+## 菜单层（0=模式选择，1=开局配置）。Web 验收脚本靠它判断"第一层点中了没有"，
+## 不必再猜按钮坐标——猜坐标在这份项目里已经翻过两次车。
+var _web_last_layer: int = -1
+## 局内计时按 0.5 秒节流回写：状态桥原本只在 state/paused/reasons 变化时写，
+## 导致 Web 侧读到的 elapsed 永远停在上一次状态切换的那一刻（0）。
+## 节流而不是逐帧写：JS 桥每次跨语言调用都有成本，0.5 秒对验收足够。
+var _web_last_elapsed: float = -1.0
 
 
 func _ready() -> void:
@@ -597,11 +604,17 @@ func _publish_web_state() -> void:
 		return
 	var paused: bool = get_tree().paused
 	var reasons: String = ",".join(_external_pauses.keys())
-	if _state == _web_last_state and paused == _web_last_paused and reasons == _web_last_reasons:
+	var layer: int = start_menu._layer if start_menu != null else -1
+	var elapsed_changed: bool = absf(_elapsed - _web_last_elapsed) >= 0.5
+	if _state == _web_last_state and paused == _web_last_paused \
+			and reasons == _web_last_reasons and layer == _web_last_layer \
+			and not elapsed_changed:
 		return
 	_web_last_state = _state
 	_web_last_paused = paused
 	_web_last_reasons = reasons
+	_web_last_layer = layer
+	_web_last_elapsed = _elapsed
 	var win: JavaScriptObject = JavaScriptBridge.get_interface("window")
 	if win == null:
 		return
@@ -609,6 +622,7 @@ func _publish_web_state() -> void:
 		"paused": paused,
 		"reasons": _external_pauses.keys(),
 		"state": _state,
+		"layer": layer,
 		"elapsed": snappedf(_elapsed, 0.1),
 	})
 
@@ -1134,7 +1148,10 @@ func _play_swing() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if _state != State.PLAYING:
+	# Game 节点是 PROCESS_MODE_ALWAYS（暂停/选卡时仍要收输入），
+	# 所以光看 _state 不够：切后台 / 竖屏强制暂停时 _state 仍是 PLAYING，
+	# 少了这一道守卫 _elapsed 会照走——玩家切后台一分钟，回来难度和计分都多算一分钟。
+	if get_tree().paused or _state != State.PLAYING:
 		return
 
 	_elapsed += delta

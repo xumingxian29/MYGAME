@@ -1646,3 +1646,57 @@ bot 看到 `State.VICTORY` 还会把一局记成两次逃出。新增末尾状�
   证明章节拆段没有改动任何数值曲线。
 - `dev/menu_shot.gd` / `dev/chapter_shot.gd` 两张 960×540 截图确认：
   章节按钮与开始按钮同屏、章末面板上下留边均匀、两颗按钮完整可见。
+
+## 24. P3 主界面两层（2026-11-29）
+
+> 用户拍板："P3 先做主界面那层，成就系统后面再说。"因此第一层只放故事 / 无尽两张模式卡，
+> 不在界面上留成就与皮肤的灰入口——没有功能的入口比没有入口更糟。
+
+### 24.1 同一面板切换内容，不做两个 CanvasLayer
+
+`start_menu.gd` 保留唯一的 `_root` / `dim` / `_panel` / `scroll`，新增 `_layer1` 与原有 `_box` 互斥可见：
+
+- 第一层：标题 + 「选择模式」+ 两张 104/118px 大卡 + 模式说明 + 操作提示 + 一颗独立静音键。
+- 第二层：原单屏菜单全部内容，标题行右侧新增「返回」（放在同一 HBox，**不新增行**）。
+
+不用两个面板的理由：`dev/` 多处直接读 `game.start_menu._box / _difficulty_buttons / _chapter_buttons`，
+`game.gd` 只连一次 `started` 信号、只注入一次 `audio`。两套 CanvasLayer 会让其中一套变哑节点。
+不在 `_box` 上"加一行模式卡"的理由：触屏 540 逻辑高下开始按钮已经贴边，
+多一行就把它推到屏外——加难度行和加章节行时各踩过一次。
+
+`open()` 只在**末尾追加**第 7 参 `layer: int = 0`；前 6 参和 `started` 五参信号一字未动。
+`_select_mode()` 仍维护 `_chapter_buttons[i].visible = _mode == 0` 的内部值
+（`chapter_check` 直接断言它），第一层大卡只是多改一层边框。
+
+### 24.2 Web 状态桥：layer 回读 + 计时节流
+
+`window.__nsState` 新增 `layer` 字段。Web 验收脚本靠它判断"第一层点中了没有"，
+不再猜按钮坐标——猜坐标在这份项目里已经翻过两次车（难度行、章节行各一次）。
+去重条件同步加上 layer，否则切层不会回写。
+
+顺带修了一个被新字段暴露的**真 bug**：`_publish_web_state()` 原本只在
+state / paused / reasons 变化时写 JS，导致 Web 侧 `elapsed` 永远停在上一次状态切换的 0；
+改为按 0.5 秒节流回写。这又暴露出更底层的问题——
+
+> Game 节点是 `PROCESS_MODE_ALWAYS`（暂停/选卡时仍要收输入），
+> 所以 `_physics_process` 在切后台 / 竖屏强制暂停时**照常跑**，`_elapsed` 继续累加：
+> 玩家切后台一分钟，回来难度和计分多算一分钟。
+> 修法：`_physics_process` 开头加 `if get_tree().paused: return`。
+
+`web_pause_check.mjs` 的"后台期间局内时间不推进"从 8.6→10.1 变成 3.4→3.4。
+
+### 24.3 三份 Web 脚本适配
+
+`web_mobile_shot.mjs` / `web_pause_check.mjs` / `web_audio_check.mjs`
+在原有"点开始"网格前加一步：点第一层故事卡（候选点 420,95 / 350,95 / 490,95 / 420,110），
+用 `__nsState.layer === 1` 确认进第二层。`web_rotate_check.mjs` 不点击，无需改。
+`web_pause_check` 原本写死本地 8123，这轮改成支持 `WEB_URL` 环境变量，才能验线上。
+
+### 24.4 验收
+
+- `dev/menu_layer_check.gd` 新增 21 项：默认第一层、两层互斥、点卡进第二层、返回、
+  `open()` 第七参不破坏前六参、`started` 仍是五参、静音双胞胎文案同步、面板不出屏。
+- 全量 **27 个脚本全绿，791 项**（原 770 + 两层 21）。
+- `dev/menu_shot.gd` 三张 960×540 截图：第一层大卡、第二层配置、第二层硬核态。
+- H5 pck 1698392 已推 gh-pages，线上字节一致；三份 Web 脚本线上全过
+  （手机六项 / 暂停旋转 20+ 项 / 音频 13 项）。

@@ -20,7 +20,7 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 const CDP = 'http://127.0.0.1:9222';
 // 允许用参数覆盖被测地址，直接验线上：
 //   node dev/web_audio_check.mjs "https://.../index.html?sharecode=xxx"
-const URL_UNDER_TEST = process.argv[2] || 'http://127.0.0.1:8123/index.html';
+const URL_UNDER_TEST = process.env.WEB_URL || process.argv[2] || 'http://127.0.0.1:8123/index.html';
 const OUT_TAG = process.argv[2] ? 'live' : 'local';
 const OUT_DIR = '.workbuddy';
 
@@ -240,7 +240,16 @@ async function main() {
 	log(`  基线（无手势）：${JSON.stringify(a0.states)}`);
 
 	// ---------- 3. 点进游戏（这一步提供用户手势） ----------
-	await cdp.shot('web_audio_0_menu');
+	// 两层菜单：先点第一层的"故事模式"大卡，再点第二层的开始游戏。
+	let layer2 = null;
+	for (const [px, py] of [[420, 95], [350, 95], [490, 95], [420, 110]]) {
+		await cdp.click(px, py);
+		layer2 = await waitState(cdp, (s) => s.state === S_MENU && s.layer === 1, 1200);
+		if (layer2) { log(`  用 (${px}, ${py}) 进第二层`); break; }
+	}
+	check('第一层选模式进第二层', !!layer2, layer2 ? 'layer=1' : '模式卡没点中');
+	await cdp.shot('web_audio_0b_config');
+
 	let started = null;
 	const candidates = [[348, 284]];
 	for (const dy of [-14, 0, 14]) for (const dx of [-40, 0, 40]) candidates.push([348 + dx, 284 + dy]);

@@ -144,6 +144,17 @@ async function main() {
 	check('canvas 填满视口', geo.canvas && Math.abs(geo.canvas.w - geo.vw) < 2 && Math.abs(geo.canvas.h - geo.vh) < 2,
 		JSON.stringify(geo.canvas));
 
+	// 两层菜单：第一层是模式选择，先点「故事模式」大卡进第二层。
+	// 层号由 __nsState.layer 回读——猜按钮坐标在这份项目里已经翻过两次车。
+	let layer2 = null;
+	for (const [px, py] of [[420, 95], [350, 95], [490, 95], [420, 110]]) {
+		await cdp.click(px, py);
+		layer2 = await waitState(cdp, (s) => s.state === S_MENU && s.layer === 1, 1200);
+		if (layer2) { log(`  用 (${px}, ${py}) 进第二层`); break; }
+	}
+	check('第一层选模式进第二层', !!layer2, layer2 ? 'layer=1' : '模式卡没点中');
+	await cdp.shot('web_m_1b_config');
+
 	// 点「开始游戏」。菜单压缩后面板高度固定、内容包在 ScrollContainer 里，
 	// 按钮位置随内容变化——写死 (348,284) 已经翻车过一次（难度行上线后点空）。
 	// 改为网格扫描：844x390 实测按钮可点区约 x 264~420 / y 254~277（CSS），

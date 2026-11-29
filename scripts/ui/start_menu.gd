@@ -1,9 +1,17 @@
 class_name StartMenu
 extends CanvasLayer
 
-## 开局菜单：选职业 + 选难度 + 选章节 + 输入昵称，或直接点选本机已有玩家。
+## 开局菜单：两层。
+##   第一层：选模式（故事 / 无尽）。成就与皮肤入口等成就系统做完再接。
+##   第二层：选章节 + 职业 + 难度 + 昵称 + 开始，即原来的单屏菜单。
 ## process_mode = ALWAYS，所以 get_tree().paused 时仍能打字、点按钮。
-## 只负责收集"昵称 + 职业 + 难度 + 章节"，通过 started 信号回传给 Game，不碰任何游戏规则。
+## 只负责收集"昵称 + 职业 + 难度 + 模式 + 章节"，通过 started 信号回传给 Game。
+##
+## 为什么是"同一面板切换内容"而不是两个面板：dev/ 下多处直接读
+## game.start_menu._box / _difficulty_buttons / _chapter_buttons，Game 也只连一次
+## started 信号。两套 CanvasLayer 会让其中一套变成哑节点。
+## 为什么不"就在现有 _box 上加一行模式卡"：触屏 540 逻辑高下开始按钮已经贴边，
+## 多一行就把它推到屏外，Web 点击坐标也要跟着重标（这件事已经翻车过一次）。
 
 ## mode: 0 = 故事（十幕 + 王座厅 + 结局），1 = 无尽（门数无上限，走到死为止）
 ## chapter: 0/1/2 = 故事模式从第几章起；-1 = 不分段跑完整十幕（无尽传 -1）
@@ -43,6 +51,13 @@ var _mode_buttons: Array[Button] = []
 var _chapter: int = 0
 var _unlocked_chapter: int = 1
 var _chapter_buttons: Array[Button] = []
+## 两层共用同一个 _root / dim / panel / scroll，只切换内容容器。
+## 0 = 模式选择，1 = 开局配置。默认停在第一层——"主界面"要先看见模式。
+var _layer: int = 0
+var _layer1: VBoxContainer
+var _mode_cards: Array[Button] = []
+var _mode_desc: Label
+var _mute_btn_l1: Button
 var _hero: int = HeroClass.WARRIOR
 ## 触屏模式下换操作说明，并且不自动抢焦点（一进菜单就弹软键盘会挡住半屏）
 var _touch_mode: bool = false
@@ -98,14 +113,36 @@ func _build() -> void:
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_panel.add_child(scroll)
 
+	# 第一层先入树，_box（第二层）紧随其后。两者互斥可见，共用同一个 ScrollContainer。
+	_build_layer1(scroll)
+
 	_box = VBoxContainer.new()
 	_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_box.add_theme_constant_override("separation", 7)
 	scroll.add_child(_box)
 
+	# 标题行右侧挂"返回"：放在同一行而不是新增一行，第二层的所有间距与
+	# "开始游戏"位置保持不变（Web 点击坐标依赖它）。
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 8)
+	_box.add_child(title_row)
 	var title := UiKit.label("暗夜幸存者", 26, Color(1.0, 0.92, 0.6))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_box.add_child(title)
+	title_row.add_child(title)
+	var back := Button.new()
+	back.text = "返回"
+	back.custom_minimum_size = Vector2(56, 26)
+	back.focus_mode = Control.FOCUS_NONE
+	back.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	back.add_theme_font_override("font", UiKit.font())
+	back.add_theme_font_size_override("font_size", 12)
+	back.add_theme_color_override("font_color", Color(0.72, 0.79, 0.94))
+	back.add_theme_stylebox_override("normal", UiKit.flat(Color(0.10, 0.13, 0.19), Color(1, 1, 1, 0.16), 6, 1))
+	back.add_theme_stylebox_override("hover", UiKit.flat(Color(0.17, 0.21, 0.29), Color(0.55, 0.75, 1.0, 0.7), 6, 1))
+	back.pressed.connect(_ui_sound)
+	back.pressed.connect(_on_back_pressed)
+	title_row.add_child(back)
 
 	# 剧情的第一句放在菜单里。玩家点"开始"之前就该知道自己是王子、
 	# 被关在城堡里——否则第一屏剧情会像是另一个游戏的开场。
@@ -152,6 +189,104 @@ func _build() -> void:
 	_select_difficulty(_difficulty)
 	_select_mode(_mode)
 	_select_chapter(_chapter)
+	_show_layer(_layer)
+
+
+## 第一层：两张大模式卡。触屏上比第二层那两个 56×26 的小按钮好点得多。
+func _build_layer1(scroll: ScrollContainer) -> void:
+	_layer1 = VBoxContainer.new()
+	_layer1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_layer1.add_theme_constant_override("separation", 10)
+	scroll.add_child(_layer1)
+
+	var title := UiKit.label("暗夜幸存者", 30, Color(1.0, 0.92, 0.6))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_layer1.add_child(title)
+
+	var caption := UiKit.label("选择模式", 15, Color(0.86, 0.9, 0.98))
+	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_layer1.add_child(caption)
+
+	for i in range(2):
+		_layer1.add_child(_make_mode_card(i))
+
+	_mode_desc = UiKit.label("", 13, Color(0.72, 0.80, 0.94))
+	_mode_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mode_desc.custom_minimum_size = Vector2(0, 34)
+	_layer1.add_child(_mode_desc)
+
+	_layer1.add_child(UiKit.divider())
+	var hint := UiKit.label(_hint_text(), 13, Color(0.6, 0.67, 0.8))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_layer1.add_child(hint)
+
+	# 第一层也给一颗静音键：它和 _box 里的那颗是"双胞胎"，共用回调与文案刷新。
+	# 不放进 _box 是为了不动第二层的高度——开始按钮的位置被 Web 脚本标定过。
+	_mute_btn_l1 = Button.new()
+	_mute_btn_l1.flat = true
+	_mute_btn_l1.focus_mode = Control.FOCUS_NONE
+	_mute_btn_l1.add_theme_font_override("font", UiKit.font())
+	_mute_btn_l1.add_theme_font_size_override("font_size", 12)
+	_mute_btn_l1.add_theme_color_override("font_color", Color(0.55, 0.62, 0.76))
+	_mute_btn_l1.pressed.connect(_on_mute_pressed)
+	_layer1.add_child(_mute_btn_l1)
+
+
+func _make_mode_card(index: int) -> Button:
+	var button := Button.new()
+	button.custom_minimum_size = Vector2(0, 104 if _touch_mode else 118)
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.add_theme_font_override("font", UiKit.font())
+	button.pressed.connect(_ui_sound)
+	button.pressed.connect(_on_mode_card.bind(index))
+
+	var box := VBoxContainer.new()
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_theme_constant_override("separation", 4)
+	button.add_child(box)
+
+	var name_label := UiKit.label(MODE_NAMES[index] + "模式", 24,
+		Color(1.0, 0.88, 0.58) if index == 0 else Color(0.72, 0.86, 1.0))
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(name_label)
+
+	var tip := UiKit.label(MODE_TIPS[index], 12, Color(0.72, 0.79, 0.92))
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(tip)
+
+	var accent: Color = Color(0.95, 0.78, 0.46) if index == 0 else Color(0.55, 0.75, 1.0)
+	button.add_theme_stylebox_override("normal", UiKit.flat(Color(0.12, 0.15, 0.22), accent, 10, 1))
+	button.add_theme_stylebox_override("hover", UiKit.flat(Color(0.18, 0.22, 0.30), accent, 10, 2))
+	button.add_theme_stylebox_override("pressed", UiKit.flat(Color(0.22, 0.27, 0.36), accent, 10, 2))
+	_mode_cards.append(button)
+	return button
+
+
+func _on_mode_card(index: int) -> void:
+	_select_mode(index)
+	_show_layer(1)
+
+
+func _on_back_pressed() -> void:
+	_show_layer(0)
+
+
+func _show_layer(layer: int) -> void:
+	_layer = clampi(layer, 0, 1)
+	if _layer1 != null:
+		_layer1.visible = _layer == 0
+	if _box != null:
+		_box.visible = _layer == 1
+	if _layer == 1 and not _touch_mode and _input != null:
+		_input.grab_focus()
+		_input.select_all()
 
 
 ## 音效开关。放在菜单而不是战斗中：战斗里没人会停下来找静音键，
@@ -172,10 +307,12 @@ func _build_mute_toggle() -> void:
 
 
 func _refresh_mute_text() -> void:
-	if _mute_btn == null:
-		return
 	var muted: bool = audio != null and audio.is_muted()
-	_mute_btn.text = "音效：关（点击开启）" if muted else "音效：开（点击关闭）"
+	var text: String = "音效：关（点击开启）" if muted else "音效：开（点击关闭）"
+	if _mute_btn != null:
+		_mute_btn.text = text
+	if _mute_btn_l1 != null:
+		_mute_btn_l1.text = text
 
 
 func _on_mute_pressed() -> void:
@@ -315,6 +452,17 @@ func _select_mode(index: int) -> void:
 	# 无尽模式没有章节，按钮收起但保留节点：切回故事时状态还在
 	for button in _chapter_buttons:
 		button.visible = _mode == 0
+	# 第一层的大卡也跟着选中态走。注意这里只改边框，不切层——
+	# dev/ 自检会直接调 _select_mode() 后读 _chapter_buttons 的 visible。
+	for i in range(_mode_cards.size()):
+		var selected: bool = i == _mode
+		var accent: Color = Color(0.95, 0.78, 0.46) if selected else Color(0.55, 0.75, 1.0)
+		_mode_cards[i].add_theme_stylebox_override("normal", UiKit.flat(
+			Color(0.20, 0.17, 0.12) if selected and i == 0 else (
+				Color(0.14, 0.18, 0.26) if selected else Color(0.10, 0.13, 0.19)),
+			accent, 10, 2 if selected else 1))
+	if _mode_desc != null:
+		_mode_desc.text = "已选：%s模式 —— %s" % [MODE_NAMES[_mode], MODE_TIPS[_mode]]
 
 
 func _make_chapter_button(index: int) -> Button:
@@ -518,9 +666,13 @@ func _on_random_name() -> void:
 # ---------------------------------------------------------------- 对外接口
 
 func open(default_name: String, players: Array[Dictionary], hero: int = HeroClass.WARRIOR,
-		touch: bool = false, difficulty: int = Difficulty.DEFAULT, mode: int = 0) -> void:
+		touch: bool = false, difficulty: int = Difficulty.DEFAULT, mode: int = 0,
+		layer: int = 0) -> void:
 	_locked = false
 	_touch_mode = touch
+	# 卡片高度在 _build 时按桌面定死，真机触屏要在 open 时按设备收回一档
+	for card in _mode_cards:
+		card.custom_minimum_size.y = 104 if touch else 118
 	_root.visible = true
 	if _hint != null:
 		_hint.text = _hint_text()
@@ -533,6 +685,7 @@ func open(default_name: String, players: Array[Dictionary], hero: int = HeroClas
 	_unlocked_chapter = int(ScoreBoard.progress_of(default_name)["chapter"])
 	_chapter = _unlocked_chapter - 1
 	_select_chapter(_chapter)
+	_show_layer(layer)
 	_input.text = default_name
 	# 没有软键盘可用时才亮出"随机"按钮，正常桌面端和开了软键盘的手机都看不到它
 	if _random_btn != null:

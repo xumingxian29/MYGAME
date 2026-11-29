@@ -33,25 +33,38 @@ func _process(_delta: float) -> bool:
 			# _ready 里已经 _open_menu()，等布局稳定再拍
 			if _frames < 8:
 				return false
-			_snap("menu_1_default")
+			_snap("menu_1_layer1")
 			_step = 1
 			_frames = 0
 		1:
 			if _frames < 4:
 				return false
-			# 切到硬核：选中态描边 + 说明行都要跟着变
-			var menu = _game.start_menu
-			var no_players: Array[Dictionary] = []
-			menu.open("玩家", no_players, HeroClass.WARRIOR, true, Difficulty.HARD)
+			# 点第一层的"故事模式"大卡：应进第二层开局配置
+			_game.start_menu._on_mode_card(0)
 			_step = 2
 			_frames = 0
 		2:
 			if _frames < 5:
 				return false
-			_snap("menu_2_hard")
+			_snap("menu_2_config")
 			_step = 3
 			_frames = 0
 		3:
+			if _frames < 4:
+				return false
+			# 切到硬核：选中态描边 + 说明行都要跟着变（第二层）
+			var menu = _game.start_menu
+			var no_players: Array[Dictionary] = []
+			menu.open("玩家", no_players, HeroClass.WARRIOR, true, Difficulty.HARD, 0, 1)
+			_step = 4
+			_frames = 0
+		4:
+			if _frames < 5:
+				return false
+			_snap("menu_3_hard")
+			_step = 5
+			_frames = 0
+		5:
 			if _frames < 4:
 				return false
 			_finish()

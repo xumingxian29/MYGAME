@@ -383,6 +383,9 @@ func _all_texts() -> Array[String]:
 		"通关上一章解锁", "从这里开始",
 		"一口气通关", "一口气 %d 次", "续关",
 		"最高分来源：%s", "从第 1 幕一口气打通", "从第 %d 章续关",
+		# 主界面两层（start_menu.gd）
+		"选择模式", "故事模式", "无尽模式",
+		"已选：%s模式 —— %s", "返回",
 	]
 	for text in ui_strings:
 		out.append(text)
