@@ -124,12 +124,12 @@ const BOSS_STRIKE_LEAD: float = 0.55
 ## （226×0.8≈180），所以「看到环就往外走」刚好能跑出去，晚一步就会被扫到。
 const BOSS_SHOCK_RADIUS: float = 168.0
 const BOSS_SHOCK_TELEGRAPH: float = 0.85
-const BOSS_SHOCK_DAMAGE: float = 16.0
+const BOSS_SHOCK_DAMAGE: float = 15.0
 ## 巨浪：潮主二阶段的招牌。半径 250、前摇 1.25 秒——更疼也更慢，
 ## 在圈内站着不动必死，但给足了"往外跑"的时间。
 const BOSS_TIDE_RADIUS: float = 250.0
 const BOSS_TIDE_TELEGRAPH: float = 1.25
-const BOSS_TIDE_DAMAGE: float = 22.0
+const BOSS_TIDE_DAMAGE: float = 20.0
 const BOSS_BARRAGE_COUNT: int = 14
 const BOSS_CHARGE_WINDUP: float = 0.7
 const BOSS_CHARGE_DASH: float = 0.5
@@ -174,7 +174,7 @@ const BOSS_COMBO_TWO: int = 5
 ## 起手抬手与两招之间的间隔。间隔不是"空转"——它是玩家躲完一招之后
 ## 唯一的呼吸空当，也是读下一招前摇的起点。低于 0.4 秒连招就没有节奏感了。
 const BOSS_ATTACK_WINDUP: float = 0.55
-const BOSS_MOVE_GAP: float = 0.44
+const BOSS_MOVE_GAP: float = 0.50
 ## 硬直窗口。2.6 秒是按"从 300 距离跑回来（240 移速约 1.2s）+ 打满一轮"定的：
 ## 低于 2.2 秒，"跑回来"这件事本身会变成惩罚；高于 3.0 秒，一次窗口就能把整套
 ## 冷却打完，窗口就不再是"抢出来的"而是"等出来的"。
@@ -400,7 +400,7 @@ func configure_boss(p_health: float, p_speed: float, p_name: String, p_kit: int 
 	# 38 而不是 34：34 时它在 125 只小怪里只比精英大一圈，看不出是"这一个"。
 	# 顺带扩大判定体积，长 TTK 的局面能稍微好一点。
 	radius = 38.0
-	touch_damage = 19.0
+	touch_damage = 18.0
 	xp_value = 45
 	boss_name = p_name
 	immovable = true
@@ -723,7 +723,7 @@ func _tick_boss_attack(delta: float, dir: Vector2, dist: float) -> void:
 				_boss_move_t = 0.0
 		MOVE_CHARGE_DASH:
 			global_position += _boss_dash_dir * _current_speed() * BOSS_CHARGE_SCALE * delta
-			_touch(dist, 24.0)
+			_touch(dist, 22.0)
 			queue_redraw()
 			if _boss_move_t >= BOSS_CHARGE_DASH:
 				_end_boss_move()
