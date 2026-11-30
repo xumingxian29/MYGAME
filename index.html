@@ -350,7 +350,7 @@
 
 	<script src="index.js"></script>
 	<script>
-		const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":true,"fileSizes":{"index.pck":1393052,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+		const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":true,"fileSizes":{"index.pck":1389352,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 		const GODOT_THREADS_ENABLED = false;
 		const engine = new Engine(GODOT_CONFIG);
 
@@ -370,6 +370,198 @@
 			/* 引擎是否已经起来了。竖屏层的文案要分两档：
 			   加载中不能写"已暂停"（那时游戏还没开始），加载完才说暂停。 */
 			let loaded = false;
+
+			/* ---------------- 移动端崩溃守卫 ----------------
+			   Godot 的 Web 导出对 WebGL 上下文丢失只做两件事：alert 一句英文、preventDefault。
+			   它**不恢复**上下文（导出的 index.js 里没有任何 contextrestored 逻辑），
+			   所以手机在内存紧张、切后台太久、或 GPU 被系统回收之后，玩家看到的就是白屏 ——
+			   这就是玩家口中的"突然闪退"。
+			   这里接管这条路径：拦住那句阻塞式英文 alert、给中文说明、记下原因，然后自动重来一次。
+			   记录写进 localStorage，下次打开能在加载页看到"上次为什么退出"，
+			   不用连数据线抓日志也能知道属于哪一类问题。 */
+			const CRASH_KEY = 'ns_last_crash';
+			const CRASH_LABEL = {
+				context_lost: '显卡资源被系统回收',
+				js_error: '页面脚本异常',
+				promise: '异步任务异常',
+			};
+
+			function recordCrash(kind, detail) {
+				try {
+					localStorage.setItem(CRASH_KEY, JSON.stringify({
+						kind: kind,
+						detail: String(detail || '').slice(0, 240),
+						at: Date.now(),
+					}));
+				} catch (e) {
+					/* 无痕模式写不进去，忽略：守卫本身不能因为记录失败而失效 */
+				}
+			}
+
+			function showCrashOverlay(kind) {
+				recordCrash(kind, '');
+				if (document.getElementById('crash-layer')) {
+					return;
+				}
+				const layer = document.createElement('div');
+				layer.id = 'crash-layer';
+				layer.style.cssText = 'position:fixed;inset:0;z-index:40;display:flex;'
+					+ 'flex-direction:column;justify-content:center;align-items:center;gap:14px;'
+					+ 'background:#0e1015;color:#e6ebf5;font-family:inherit;text-align:center;padding:24px;';
+				const title = document.createElement('div');
+				title.style.cssText = 'font-size:19px;font-weight:600;color:#f2cf6b;';
+				title.textContent = '画面被系统回收了';
+				const text = document.createElement('div');
+				text.style.cssText = 'font-size:14px;line-height:1.8;color:#9aa5b8;max-width:340px;';
+				text.textContent = '手机在内存紧张时会收回游戏的显卡资源，这一局无法继续。正在自动回到标题页。';
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.textContent = '立即重进';
+				btn.style.cssText = 'margin-top:6px;padding:10px 22px;border-radius:10px;border:1px solid #f2cf6b;'
+					+ 'background:transparent;color:#f2cf6b;font-size:15px;font-family:inherit;';
+				btn.addEventListener('click', function () {
+					location.reload();
+				});
+				layer.appendChild(title);
+				layer.appendChild(text);
+				layer.appendChild(btn);
+				document.body.appendChild(layer);
+				setTimeout(function () {
+					location.reload();
+				}, 2600);
+			}
+
+			/* 引擎的上下文丢失处理会调 alert()。移动端这是阻塞式弹窗，
+			   点掉之后画面已经死了，玩家只能强退——把它换成可自愈的浮层。 */
+			const nativeAlert = window.alert.bind(window);
+			window.alert = function (msg) {
+				if (typeof msg === 'string' && msg.indexOf('WebGL context lost') >= 0) {
+					showCrashOverlay('context_lost');
+					return;
+				}
+				nativeAlert(msg);
+			};
+
+			/* canvas 在 HTML 里就存在，所以能在引擎初始化之前挂上监听。 */
+			(function guardContextLoss() {
+				const canvas = document.getElementById('canvas');
+				if (!canvas) {
+					return;
+				}
+				canvas.addEventListener('webglcontextlost', function (ev) {
+					/* 必须 preventDefault：不拦的话浏览器不会认为"这次丢失可恢复"，
+					   连 reload 前的清理都做不了。真正的恢复靠下面的重进页面。 */
+					ev.preventDefault();
+					showCrashOverlay('context_lost');
+				}, false);
+			}());
+
+			window.addEventListener('error', function (ev) {
+				recordCrash('js_error', ev && ev.message ? ev.message : '');
+			});
+			window.addEventListener('unhandledrejection', function (ev) {
+				const reason = ev && ev.reason;
+				recordCrash('promise', reason && reason.message ? reason.message : String(reason || ''));
+			});
+
+			/* ---------------- 音频前后台 ----------------
+			   iOS 在页面隐藏后会中断 AudioContext，Godot 自己不 resume，
+			   玩家切回来就是"没声音"；严重时音频驱动反复报错，把主循环拖垮。
+			   这里在构造时截住上下文，隐藏时挂起、回来时恢复。 */
+			(function guardAudioContext() {
+				const Native = window.AudioContext || window.webkitAudioContext;
+				if (!Native) {
+					return;
+				}
+				function Wrapped(...args) {
+					/* 参数必须原样转发：Godot 会传 { sampleRate }，
+					   丢掉它会让混音率与设备率不一致（音高整体偏移）。 */
+					const ctx = new Native(...args);
+					window.__nsAudio = ctx;
+					return ctx;
+				}
+				Wrapped.prototype = Native.prototype;
+				window.AudioContext = Wrapped;
+				if (window.webkitAudioContext) {
+					window.webkitAudioContext = Wrapped;
+				}
+				document.addEventListener('visibilitychange', function () {
+					const ctx = window.__nsAudio;
+					if (!ctx) {
+						return;
+					}
+					try {
+						if (document.hidden) {
+							if (ctx.state === 'running') {
+								/* resume/suspend 返回的是 Promise，异步拒绝不会被 try 抓到，
+								   没手势时 resume 会被自动播放策略拒绝 —— 必须显式吞掉，
+								   否则它会变成 unhandledrejection，被上面的守卫记成"崩溃"。 */
+								ctx.suspend().catch(function () {});
+							}
+						} else if (ctx.state !== 'running') {
+							ctx.resume().catch(function () {});
+						}
+					} catch (e) {
+						/* 老 WebKit 的 suspend/resume 可能同步抛，绝不能因此挡住恢复流程 */
+					}
+				});
+			}());
+
+			/* 上次是不是异常退出：加载页写一行小字，同时记下来，
+			   等加载完成后再以浮条形式提示 6 秒。
+			   为什么两处都要：加载页那行在秒开的二次加载里只存在不到一秒（实测），
+			   玩家根本来不及看；浮条才留得住，用户也才有机会截图反馈。 */
+			let lastCrashText = '';
+			(function showLastCrash() {
+				let rec = null;
+				try {
+					rec = JSON.parse(localStorage.getItem(CRASH_KEY) || 'null');
+				} catch (e) {
+					return;
+				}
+				if (!rec || !rec.at) {
+					return;
+				}
+				if (Date.now() - rec.at > 2 * 3600 * 1000) {
+					try {
+						localStorage.removeItem(CRASH_KEY);
+					} catch (e) {
+						/* 忽略 */
+					}
+					return;
+				}
+				const mins = Math.max(1, Math.round((Date.now() - rec.at) / 60000));
+				lastCrashText = '上次异常退出：' + (CRASH_LABEL[rec.kind] || rec.kind)
+					+ '（' + mins + ' 分钟前）';
+				const hint = document.getElementById('status-hint');
+				if (!hint || !hint.parentNode) {
+					return;
+				}
+				const line = document.createElement('div');
+				line.style.cssText = 'margin-top:6px;font-size:11px;color:#8a6d3b;line-height:1.6;';
+				line.textContent = lastCrashText;
+				hint.parentNode.appendChild(line);
+			}());
+
+			/* 加载完成后把上条异常挂到屏幕上方 6 秒。
+			   不阻塞操作、不弹窗打断：这是一条"给玩家看、也方便截图"的信息，
+			   不是错误提示——真正需要用户处理的错误由 displayFailureNotice 负责。 */
+			function announceLastCrash() {
+				if (!lastCrashText || document.getElementById('crash-toast')) {
+					return;
+				}
+				const toast = document.createElement('div');
+				toast.id = 'crash-toast';
+				toast.style.cssText = 'position:fixed;left:50%;top:14px;transform:translateX(-50%);'
+					+ 'z-index:20;padding:9px 16px;border-radius:10px;background:rgba(26,32,48,0.94);'
+					+ 'border:1px solid #3a4358;color:#d8b46a;font-size:12px;line-height:1.6;'
+					+ 'font-family:inherit;pointer-events:none;max-width:86vw;text-align:center;';
+				toast.textContent = lastCrashText;
+				document.body.appendChild(toast);
+				setTimeout(function () {
+					toast.remove();
+				}, 6000);
+			}
 
 			/* ---------------- 竖屏暂停 ----------------
 			   判定条件必须和 CSS 里 #rotate 的显示条件逐字一致，
@@ -595,6 +787,9 @@
 				}
 				refreshRotateCopy();
 				setupOfflineCache();
+				/* 放在加载层移除之后：此时玩家已经在菜单里，
+				   这条提示才有意义，也才截得到图。 */
+				announceLastCrash();
 			}
 
 			// ---- 离线缓存 ----------------------------------------------------
