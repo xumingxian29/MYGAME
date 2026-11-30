@@ -127,6 +127,9 @@ func _initialize() -> void:
 			_limit = float(a.substr(8))
 	# --difficulty=easy|normal|hard（也接受 0|1|2）。默认是玩家默认档。
 	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shopat="):
+			_shop_trip_ratio = float(a.substr(9))
+	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--difficulty="):
 			var d: String = a.substr(13).to_lower()
 			if d == "easy" or d == "0":
@@ -298,6 +301,7 @@ func _drive(delta: float) -> void:
 	if strategy.begins_with("kite"):
 		_angle += delta * 1.1
 		var dir: Vector2 = Vector2(cos(_angle), sin(_angle)).orthogonal()
+		dir = _steer_with_shop(dir.normalized(), delta)
 		dir = _steer_with_portal(dir.normalized(), delta)
 		dir = _steer_with_boss(dir.normalized())
 		dir = _steer_with_zone(dir.normalized())
@@ -420,6 +424,70 @@ func _steer_with_portal(dir: Vector2, delta: float) -> Vector2:
 		_portal_wait = 0.0
 		_portal_stuck = 0.0
 		_game._on_portal_requested(best)
+	return want
+
+
+## 商人导流。台架原先从不绕路，于是"商人这条通道"在数据里恒为 0 瓶——
+## 而 2026-11-30 的脱战封顶（只补到 70%）把最后一截血完全押在这条通道上，
+## 不测它等于不知道封顶会不会变成死循圈。
+##
+## 走法跟门一致：先直线走、卡住侧向试探、再卡才把人放到商人身边。
+## 不做"直接瞬移"是因为瞬移会把绕路的代价整段抹掉——真人得走过去，路上还在挨打。
+var _shop_stuck: float = 0.0
+var _shop_wait: float = 0.0
+var _shop_last_pos: Vector2 = Vector2.ZERO
+var _shop_turn: float = 1.0
+## 触发线 = 断奶线（70%）。理由不是"快死了才买"，而是"免费回血已经停了才买"：
+## 血在 70% 以下时脱战还在补，绕路的收益抵不过风险；一旦卡在 70% 不动，
+## 后面每一滴都得花钱，这时候一瓶 30% 才是真正划得来的选择——正是要让玩家做的那个决定。
+## --shopat=x 可以改这条线（配合 --limit 快速验证这条路通不通）。
+var _shop_trip_ratio: float = 0.70
+
+
+func _shop_should_go() -> bool:
+	if not is_instance_valid(_game.player) or not is_instance_valid(_game._merchant):
+		return false
+	if _game._state != 1 or _game._awaiting_portal:
+		return false
+	if _game._merchant.is_leave_gated():
+		return false
+	var p: Player = _game.player
+	if p.health / maxf(p.max_health, 1.0) >= _shop_trip_ratio:
+		return false
+	for item in _game._shop_stock:
+		if str(item["id"]) == "heal" and not bool(item["bought"]) and int(_game._gold) >= int(item["price"]):
+			return true
+	return false
+
+
+func _steer_with_shop(dir: Vector2, delta: float) -> Vector2:
+	if not _shop_should_go():
+		_shop_stuck = 0.0
+		_shop_wait = 0.0
+		return dir
+	var m: Merchant = _game._merchant
+	var to: Vector2 = m.global_position - _game.player.global_position
+	if to.length() <= Merchant.PROMPT_RADIUS * 0.5:
+		# 到了：这一帧不再推方向，让 Game 进商店状态，下一帧由 _shop_visit 结算
+		_game._try_open_shop()
+		return Vector2.ZERO
+	_shop_wait += delta
+	if _shop_last_pos.distance_to(_game.player.global_position) < 12.0:
+		_shop_stuck += delta
+	else:
+		_shop_stuck = 0.0
+		_shop_last_pos = _game.player.global_position
+	var want: Vector2 = to.normalized()
+	if _shop_stuck > 0.5:
+		want = want.rotated(_shop_turn * 1.1)
+		if _shop_stuck > 1.6:
+			_shop_stuck = 0.0
+			_shop_turn = -_shop_turn
+	if _shop_wait > 3.0:
+		_game.player.global_position = m.global_position + Vector2(0.0, 20.0)
+		_game.player.reset_physics_interpolation()
+		_shop_wait = 0.0
+		_shop_stuck = 0.0
 	return want
 
 

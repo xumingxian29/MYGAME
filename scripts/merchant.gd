@@ -88,6 +88,12 @@ func is_pending() -> bool:
 	return _pending
 
 
+## 关店后、还没走出 LEAVE_RADIUS 的那段。dev/bot.gd 用它决定"要不要再跑一趟"：
+## 读 _leave_gate 要跨文件碰私有字段，接口化之后语义也更清楚。
+func is_leave_gated() -> bool:
+	return _leave_gate
+
+
 ## 一个柜台 + 一个戴帽子的商人 + 脚下一圈金色光晕。
 ## 自绘而不是用图标：项目里没有人物贴图，而"金色圆顶 + 柜台"这两笔
 ## 足够让玩家在迷宫尽头一眼认出这是个能交易的地方。
