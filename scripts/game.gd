@@ -181,12 +181,14 @@ const SHOP_CARD_PRICE: int = 1200
 ## 理解不了"同一瓶药过两分钟就涨价"。
 const SHOP_PRICE_STEP: float = 0.45
 
-## 回血量分两段：前三关（第 1~3 图）固定 5% 最大生命，第 4 图起固定 100 点。
-## 早期血池小，5% 基本是"擦破皮"，逼玩家别把商人当回血站；
-## 后期血池被卡牌抬到 300+，固定 100 点占比自然缩水，同样在收紧。
-const SHOP_HEAL_RATIO_EARLY: float = 0.05
-const SHOP_HEAL_FLAT_LATE: float = 100.0
-const SHOP_HEAL_FLAT_FROM_FLOOR: int = 3
+## 回血量按最大生命的固定比例结算，不再分"前三关 5% / 第 4 图起固定 100"两段。
+## 两段的毛病是同一瓶药在不同进度下价值差到 6 倍：180 血时 5% 只回 9 点，
+## 连一次受击（7~9 点）都补不回来，玩家买了等于被骗；而后期 100 点落在 300+ 血池上
+## 只有 33%，还随卡牌抬血继续稀释——面板上那句"回复 100 点生命"越写越不像话。
+## 30% 让一瓶药稳定等于"三次受击的量"，随血池自动缩放；要收紧只靠价格（每图 +45%）。
+## 这一条是配合脱战回血削弱（0.6%/秒 → 0.35%/秒）给的补偿：白送的那份减半，
+## 花钱的那份必须真的能救命，否则玩家只剩"等死"和"硬扛"两个选项。
+const SHOP_HEAL_RATIO: float = 0.30
 
 ## Boss 战期间破甲弹掉落的加速倍率（乘在 breach_every 上）。
 ## 不加这一条会出人命：Boss 站着不动等你打，玩家手上没弹又等不到掉落，
@@ -2137,20 +2139,20 @@ func _shop_price(base: int) -> int:
 	return int(round(float(base) * (1.0 + SHOP_PRICE_STEP * float(_floor))))
 
 
-## 这一关药回多少血：前三关 5% 最大生命，第 4 图起固定 100 点。
-## 写成函数而不是常量，是因为它同时被"货架说明"和"买入结算"两处读，
+## 这一关药回多少血：按最大生命的 SHOP_HEAL_RATIO 结算，不随层数变。
+## 写成函数而不是在货架上算一次，是因为它同时被"货架说明"和"买入结算"两处读，
 ## 分开写迟早出现"面板写 100、实际回 5%"。
 func _shop_heal_amount() -> float:
-	if _floor < SHOP_HEAL_FLAT_FROM_FLOOR:
-		var pool: float = player.max_health if is_instance_valid(player) else 180.0
-		return pool * SHOP_HEAL_RATIO_EARLY
-	return SHOP_HEAL_FLAT_LATE
+	var pool: float = player.max_health if is_instance_valid(player) else 180.0
+	return pool * SHOP_HEAL_RATIO
 
 
+## 面板文案里的百分比也从常量算：上一版把 5 写死在字符串里，
+## 比例一改面板就开始说谎（代码回 30%，面板仍写 5%）。
 func _shop_heal_text() -> String:
-	if _floor < SHOP_HEAL_FLAT_FROM_FLOOR:
-		return "回复 5%% 最大生命（%d 点）" % roundi(_shop_heal_amount())
-	return "回复 %d 点生命" % roundi(_shop_heal_amount())
+	return "回复 %d%% 最大生命（%d 点）" % [
+		roundi(SHOP_HEAL_RATIO * 100.0), roundi(_shop_heal_amount()),
+	]
 
 
 ## 键盘 E/F 与触屏圆钮的唯一入口。

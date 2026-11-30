@@ -91,9 +91,9 @@ func _run() -> void:
 	var hp_at: float = game.player.health
 	game._on_shop_buy(0)
 	_check("第 1 图扣 1600 金", game._gold == 3400, "%d" % game._gold)
-	# 前三关固定 5% 最大生命（买之前血池 180 → 回 9 点）
-	var want_heal: float = game.player.max_health * 0.05
-	_check("前三关只回 5%%（%.1f 点）" % want_heal,
+	# 按最大生命 30% 回（买之前 30% → 60%）
+	var want_heal: float = game.player.max_health * game.SHOP_HEAL_RATIO
+	_check("回满 %.0f%%（%.1f 点）" % [game.SHOP_HEAL_RATIO * 100.0, want_heal],
 		is_equal_approx(game.player.health, hp_at + want_heal),
 		"%.1f → %.1f" % [hp_at, game.player.health])
 	_check("回血已售罄", bool(game._shop_stock[0]["bought"]) == true)
@@ -148,7 +148,7 @@ func _run() -> void:
 			fresh_all = false
 	_check("新图货架全部重置", fresh_all)
 
-	print("\n[价格随层数上涨 + 后期固定回血]")
+	print("\n[价格随层数上涨 + 回血量按血池比例]")
 	# 第 1 图：基准价 1600
 	game._floor = 0
 	game._gate_bias = 1.0
@@ -164,16 +164,20 @@ func _run() -> void:
 		"%d" % int(game._shop_stock[0]["price"]))
 	_check("药价严格高于第 1 图", int(game._shop_stock[0]["price"]) > 1600)
 
-	# 回血量：前三关 5%，第 4 关起固定 100
+	# 回血量：按最大生命固定比例，不随层数变（2026-11-30 去掉"前三关 5% / 之后固定 100"两段）
+	var ratio_heal: float = game.player.max_health * game.SHOP_HEAL_RATIO
 	game._floor = 2
-	_check("第 3 图仍是 5%%（%.1f 点）" % (game.player.max_health * 0.05),
-		is_equal_approx(game._shop_heal_amount(), game.player.max_health * 0.05),
+	_check("第 3 图按 %.0f%% 回（%.1f 点）" % [game.SHOP_HEAL_RATIO * 100.0, ratio_heal],
+		is_equal_approx(game._shop_heal_amount(), ratio_heal),
 		"%.1f" % game._shop_heal_amount())
 	game._floor = 3
-	_check("第 4 图起固定 100 点",
-		is_equal_approx(game._shop_heal_amount(), 100.0),
+	_check("第 4 图回血量不随层数变",
+		is_equal_approx(game._shop_heal_amount(), ratio_heal),
 		"%.1f" % game._shop_heal_amount())
-	_check("第 4 图的面板文案写 100", game._shop_heal_text().contains("100"),
+	_check("面板文案的百分比与常量一致", game._shop_heal_text().contains("30%"),
+		"「%s」" % game._shop_heal_text())
+	_check("面板文案的数值与结算一致",
+		game._shop_heal_text().contains(str(roundi(ratio_heal))),
 		"「%s」" % game._shop_heal_text())
 	game._floor = 0
 	game._shop_stock_reset()

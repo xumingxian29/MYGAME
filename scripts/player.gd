@@ -26,10 +26,21 @@ const INVULN_TIME: float = 0.45
 ##
 ## 2.5 秒这个值不是拍的：实测受击频率 0.18 次/秒（平均 5.5 秒挨一下），
 ## 窗口比间隔短一半，实战里大多数时候都成立。
-const REGEN_DELAY: float = 2.5
+##
+## 2026-11-30 调整：窗口 2.5 → 3.0 秒。2.5 秒太容易满足——被打完只要稍微拉开一点距离，
+## 三秒后就开始回血，玩家体感是"血自己就满了"，商人那瓶药没有存在必要。
+const REGEN_DELAY: float = 3.0
 ## 战士 180 血 → 1.08/秒，约等于实测掉血率（第 1 局 90~195 秒掉 126 血 = 1.2/秒）
 ## 的九成：足够把"必死"拖成"能撑过第二只 Boss"，又不至于让满血的人变无敌。
-const REGEN_RATE: float = 0.006
+##
+## 2026-11-30 调整：0.006 → 0.0035（−42%）。配对实测（seed 11/12 × 双职业，各 4 局）：
+##   回血覆盖承伤 57% → 49%（分策略 62%/38% → 53%/35%）；
+##   180 血池补 50 点的耗时 46 秒 → 79 秒。
+## 注意：覆盖率的降幅远小于速率的降幅，原因是**回血总量被"挨了多少打"封顶**——
+## 回得慢，血就长时间不满，回血窗口的占空比反而从约五成升到八成，把差距吃掉大半。
+## 所以真正被削掉的是"一口气补满"的速度（玩家体感的来源），
+## 而"长时间低血能不能被慢慢奶回来"这条安全网基本还在——那条正是当初加它防死亡螺旋的理由。
+const REGEN_RATE: float = 0.0035
 ## 每 0.25 秒结算一次。逐帧 heal() 会逐帧发 health_changed，HUD 的血条与低血红边
 ## 就会以 60Hz 重建，看起来像条在自己抖。
 const REGEN_TICK: float = 0.25
@@ -100,6 +111,13 @@ var _invuln: float = 0.0
 ## 以及回血结算的累加器（按 REGEN_TICK 合并，避免逐帧发信号）
 var _regen_wait: float = 0.0
 var _regen_acc: float = 0.0
+
+## 两个只累加、不参与任何判定的统计量：本局总承伤、其中脱战回血补回来的量。
+## 存在的理由：判断"脱战回血是不是太强"不能看存活秒数——bot 在轻松档能通关，
+## 无论回血是 0.6%/秒还是 0.35%/秒都活得下来，数字毫无分辨率。
+## 真正该读的是"回血占承伤的比例"：它直接说明这条通道替玩家挡掉了多少伤害。
+var damage_taken_total: float = 0.0
+var regen_healed_total: float = 0.0
 ## 闪白剩余时长，倒数计时替代 Tween（理由同 Enemy）
 var _flash_t: float = 0.0
 ## 当前震动强度 0~1，以及正弦相位（累加而不是取时间，避免暂停后跳变）
@@ -277,7 +295,9 @@ func _tick_regen(delta: float) -> void:
 	_regen_acc += delta
 	if _regen_acc < REGEN_TICK:
 		return
+	var before: float = health
 	heal(max_health * REGEN_RATE * _regen_acc)
+	regen_healed_total += health - before
 	_regen_acc = 0.0
 
 
@@ -392,7 +412,9 @@ func take_damage(amount: float) -> void:
 		return
 	_invuln = INVULN_TIME
 	_regen_wait = REGEN_DELAY
+	var before: float = health
 	health = maxf(health - amount * damage_taken_scale, 0.0)
+	damage_taken_total += before - health
 	health_changed.emit(health, max_health)
 	_flash()
 	if health <= 0.0:
@@ -425,7 +447,9 @@ func take_zone_damage(amount: float) -> void:
 	# 难度缩放对毒圈一视同仁：轻松档要是"怪打不动、毒圈照样秒"，
 	# 玩家会以为难度没生效。两个伤害入口用同一个字段，不会漏。
 	_regen_wait = REGEN_DELAY
+	var zone_before: float = health
 	health = maxf(health - amount * damage_taken_scale, 0.0)
+	damage_taken_total += zone_before - health
 	health_changed.emit(health, max_health)
 	if health <= 0.0:
 		_trauma = 0.0

@@ -102,8 +102,9 @@ func _check_starts_after_delay() -> void:
 	var p: Player = _make()
 	p.health = p.max_health - 50.0
 	p._regen_wait = Player.REGEN_DELAY
-	var gained: float = _step(p, 3.0)
-	_ok("2.5 秒后开始回血", gained > 0.1, "3 秒共回 %.3f" % gained)
+	var gained: float = _step(p, Player.REGEN_DELAY + 1.0)
+	_ok("脱战窗口（%.1f 秒）结束后开始回血" % Player.REGEN_DELAY, gained > 0.1,
+		"%.1f 秒共回 %.3f" % [Player.REGEN_DELAY + 1.0, gained])
 	_drop(p)
 
 
@@ -113,8 +114,8 @@ func _check_rate() -> void:
 	p.health = p.max_health - 100.0
 	p._regen_wait = 0.0
 	var gained: float = _step(p, 4.0)
-	var expected: float = p.max_health * 0.006 * 4.0
-	_near("回血速率 = 最大生命 0.6%/秒", gained, expected, expected * 0.03)
+	var expected: float = p.max_health * Player.REGEN_RATE * 4.0
+	_near("回血速率 = 最大生命 %.2f%%/秒" % (Player.REGEN_RATE * 100.0), gained, expected, expected * 0.03)
 	_drop(p)
 
 
@@ -188,8 +189,8 @@ func _check_hero_scaling() -> void:
 	p.health = p.max_health - 60.0
 	p._regen_wait = 0.0
 	var gained: float = _step(p, 4.0)
-	var expected: float = 110.0 * 0.006 * 4.0
-	_near("按职业最大生命缩放（射手 110 → 0.66/秒）", gained, expected, expected * 0.03)
+	var expected: float = 110.0 * Player.REGEN_RATE * 4.0
+	_near("按职业最大生命缩放（射手 110 → %.2f/秒）" % (110.0 * Player.REGEN_RATE), gained, expected, expected * 0.03)
 	_drop(p)
 
 
