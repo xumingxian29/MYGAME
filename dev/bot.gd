@@ -53,6 +53,12 @@ var _alive_frames: int = 0
 var _angle: float = 0.0
 var _finished: bool = false
 var _skills: int = 0
+## 本局买到的治疗药剂瓶数、为此花掉的金币、终局剩余金币。
+## 只靠存活秒数判断不了"脱战回血 vs 商人回血"谁在托底：两者都把中位数抬高，
+## 必须看药水实际被买了几瓶，才知道商人这条通道是不是真的在用。
+var _heal_buys: int = 0
+var _heal_spent: int = 0
+var _gold_left: int = 0
 ## Boss 事件跟踪：只在状态翻转时打一行，避免每秒刷屏
 var _boss_seen: bool = false
 var _boss_phase: int = 0
@@ -345,6 +351,9 @@ func _shop_visit() -> void:
 			var id: String = str(item["id"])
 			if (id == "heal" and ratio < 0.75) or (id == "breach" and int(_game._breach) < 6):
 				_game._on_shop_buy(i)
+				if id == "heal":
+					_heal_buys += 1
+					_heal_spent += price
 	_game._close_shop()
 
 
@@ -578,9 +587,13 @@ func _summary(reason: String) -> void:
 	if is_instance_valid(_game.player):
 		zr = _zone_ratio(_game.player.global_position, _zone())
 	var zone_note: String = "圈外" if zr > 1.0 else ("圈内" if zr >= 0.0 else "无圈")
-	_emit("  → %s：存活 %5.1fs  等级 %2d  卡 %2d  击杀 %3d  Boss %d  技能 %d 次  终血 %3.0f  死因=%s  %s\n" % [
+	_gold_left = int(_game._gold)
+	var dmg: float = _game.player.damage_taken_total if is_instance_valid(_game.player) else 0.0
+	var reg: float = _game.player.regen_healed_total if is_instance_valid(_game.player) else 0.0
+	var reg_pct: float = reg / dmg * 100.0 if dmg > 0.01 else 0.0
+	_emit("  → %s：存活 %5.1fs  等级 %2d  卡 %2d  击杀 %3d  Boss %d  技能 %d 次  终血 %3.0f  承伤 %5.0f  脱战回血 %4.0f（%.0f%%）  药 %d 瓶(%d金)  余金 %d  死因=%s  %s\n" % [
 		reason, _game._elapsed, _game._level, _cards, _game._kills, int(_game._boss_kills),
-		_skills, hp, cause, zone_note,
+		_skills, hp, dmg, reg, reg_pct, _heal_buys, _heal_spent, _gold_left, cause, zone_note,
 	])
 	_results.append({
 		"strategy": _strategy(),
@@ -589,6 +602,10 @@ func _summary(reason: String) -> void:
 		"cause": cause,
 		"outside": zr > 1.0,
 		"has_zone": zr >= 0.0,
+		"heal_buys": _heal_buys,
+		"gold_left": _gold_left,
+		"damage": dmg,
+		"regen": reg,
 	})
 	for action in ["move_left", "move_right", "move_up", "move_down"]:
 		Input.action_release(action)
@@ -615,6 +632,9 @@ func _next_run() -> void:
 	_alive_frames = 0
 	_angle = 0.0
 	_skills = 0
+	_heal_buys = 0
+	_heal_spent = 0
+	_gold_left = 0
 	_frame = 0
 	_boss_seen = false
 	_boss_phase = 0
@@ -683,9 +703,19 @@ func _aggregate() -> String:
 		var never: int = 0
 		var escaped: int = 0
 		var ended_outside: int = 0
+		var heal_sum: int = 0
+		var gold_sum: int = 0
+		var dmg_sum: float = 0.0
+		var reg_sum: float = 0.0
+		var n_in: int = 0
 		for r in _results:
 			if str(r["strategy"]) != s:
 				continue
+			n_in += 1
+			heal_sum += int(r.get("heal_buys", 0))
+			gold_sum += int(r.get("gold_left", 0))
+			dmg_sum += float(r.get("damage", 0.0))
+			reg_sum += float(r.get("regen", 0.0))
 			walls.append(float(r["wall"]))
 			match str(r["cause"]):
 				"圈外":
@@ -698,8 +728,14 @@ func _aggregate() -> String:
 					by_enemy += 1
 			if bool(r["outside"]):
 				ended_outside += 1
-		lines.append("%-13s 中位 %5.1fs  最短 %5.1fs  最长 %5.1fs  敌人 %d / 圈外 %d / 未死 %d / 逃出 %d  终局在圈外 %d" % [
+		lines.append("%-13s 中位 %5.1fs  最短 %5.1fs  最长 %5.1fs  敌人 %d / 圈外 %d / 未死 %d / 逃出 %d  终局在圈外 %d  药 %.1f 瓶  余金 %.0f" % [
 			s, _median(walls), walls.min(), walls.max(), by_enemy, by_zone, never, escaped, ended_outside,
+			float(heal_sum) / maxf(float(n_in), 1.0), float(gold_sum) / maxf(float(n_in), 1.0),
+		])
+		# 回血占承伤的比例才是"脱战回血有多强"的量化口径：
+		# 剩多少血是靠自己长回来的，而不是靠药、靠 Boss 战后补给。
+		lines.append("              承伤合计 %.0f  脱战回血合计 %.0f  → 回血覆盖承伤 %.0f%%" % [
+			dmg_sum, reg_sum, reg_sum / dmg_sum * 100.0 if dmg_sum > 0.01 else 0.0,
 		])
 	var timeout: int = 0
 	var zone_deaths: int = 0
