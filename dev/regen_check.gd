@@ -29,6 +29,8 @@ func _process(_delta: float) -> bool:
 	_check_rate()
 	_check_batching()
 	_check_clamp()
+	_check_no_regen_above_cap()
+	_check_supplies_ignore_cap()
 	_check_zone_resets()
 	_check_contact_lock()
 	_check_dead_stops()
@@ -83,7 +85,7 @@ func _check_idle_at_full() -> void:
 	_near("满血时不产生回复", gained, 0.0, 0.0001)
 	# 攒额度是最隐蔽的 bug：满血时不清累加器，掉血后第一帧就会吐出一大口
 	_near("满血时累加器保持 0", p._regen_acc, 0.0, 0.0001)
-	p.health = p.max_health - 40.0
+	p.health = p.max_health - 80.0
 	var burst: float = _step(p, 0.02)
 	_near("刚掉血不会吐出攒下的额度", burst, 0.0, 0.0001)
 	_drop(p)
@@ -91,7 +93,8 @@ func _check_idle_at_full() -> void:
 
 func _check_delay_gate() -> void:
 	var p: Player = _make()
-	p.health = p.max_health - 50.0
+	# 起始血必须低于天花板，否则这个用例测的是"到了上限不回血"，不是"计时门"
+	p.health = p.max_health - 60.0
 	p._regen_wait = Player.REGEN_DELAY
 	var gained: float = _step(p, 2.4)
 	_near("受伤后 2.4 秒内不回血", gained, 0.0, 0.0001)
@@ -100,7 +103,7 @@ func _check_delay_gate() -> void:
 
 func _check_starts_after_delay() -> void:
 	var p: Player = _make()
-	p.health = p.max_health - 50.0
+	p.health = p.max_health - 60.0
 	p._regen_wait = Player.REGEN_DELAY
 	var gained: float = _step(p, Player.REGEN_DELAY + 1.0)
 	_ok("脱战窗口（%.1f 秒）结束后开始回血" % Player.REGEN_DELAY, gained > 0.1,
@@ -132,13 +135,45 @@ func _check_batching() -> void:
 
 
 func _check_clamp() -> void:
+	# 天花板：从低血起跑 30 秒（够回 18 点），停在线上一动不动
 	var p: Player = _make()
-	p.health = p.max_health - 0.4
+	p.health = p.max_health * 0.5
 	p._regen_wait = 0.0
-	var gained: float = _step(p, 4.0)
-	_ok("不超过生命上限", is_equal_approx(p.health, p.max_health),
-		"终值 %.2f / %.2f" % [p.health, p.max_health])
-	_ok("上限处只补差额", gained <= 0.41, "共补 %.3f" % gained)
+	var ceiling: float = p.max_health * Player.REGEN_CAP_RATIO
+	_ok("天花板 = 最大生命 × %.0f%%" % (Player.REGEN_CAP_RATIO * 100.0),
+		is_equal_approx(ceiling, p.regen_ceiling()), "%.2f" % p.regen_ceiling())
+	# 从 50% 爬到 70% 要 36 点 / 0.63 每秒 ≈ 57 秒，跑 70 秒留足余量
+	var gained: float = _step(p, 70.0)
+	_ok("脱战只补到 %.0f%%（不回满）" % (Player.REGEN_CAP_RATIO * 100.0),
+		is_equal_approx(p.health, ceiling), "终值 %.2f / 上限 %.2f / 满血 %.2f" % [p.health, ceiling, p.max_health])
+	_ok("不会越过天花板", p.health <= ceiling + 0.001, "超出 %.4f" % (p.health - ceiling))
+	_ok("确实补了差额", gained > 1.0, "共补 %.2f" % gained)
+	_drop(p)
+
+
+func _check_no_regen_above_cap() -> void:
+	# 已经高于天花板（刚吃完药 / 刚打完 Boss）：脱战回血必须彻底停摆，
+	# 否则"花了钱买到的血"会被免费回血顶在上面不肯下来——不影响什么，但会让读数看着诡。
+	var p: Player = _make()
+	p.health = p.max_health * 0.9
+	p._regen_wait = 0.0
+	var gained: float = _step(p, 10.0)
+	_near("高于天花板时不回血", gained, 0.0, 0.0001)
+	_drop(p)
+
+
+func _check_supplies_ignore_cap() -> void:
+	# 天花板只约束脱战那一条曲线。药、Boss 补给、升级走 heal()，必须能越过它——
+	# 否则"封顶"就变成了"这一局的血条永远缺一块"。
+	var p: Player = _make()
+	p.health = p.max_health * 0.9
+	var ceiling: float = p.regen_ceiling()
+	p.heal(p.max_health * 0.30)
+	_ok("药剂可以补到天花板以上", p.health > ceiling,
+		"%.2f > 上限 %.2f" % [p.health, ceiling])
+	p.heal(p.max_health)
+	_ok("补给仍然封在满血处", is_equal_approx(p.health, p.max_health),
+		"%.2f / %.2f" % [p.health, p.max_health])
 	_drop(p)
 
 

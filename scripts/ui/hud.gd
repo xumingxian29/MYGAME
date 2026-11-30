@@ -45,6 +45,7 @@ var _hp_text: Label
 var _xp_text: Label
 var _mp_text: Label
 var _hp_gauge: Control
+var _hp_cap: ColorRect
 var _xp_gauge: Control
 var _mp_gauge: Control
 ## 当前职业与蓝量缓存：蓝条文字要显示"空格 · 技能名"，且只在数值变化时重建字符串
@@ -178,6 +179,27 @@ func _build() -> void:
 	_hp_bar = _hp_gauge.get_node("Bar") as ProgressBar
 	_hp_text = _hp_gauge.get_node("Text") as Label
 	corner.add_child(_hp_gauge)
+
+	# 脱战回血的天花板刻度。没有这道线，玩家会以为回血坏了——
+	# 血停在 126/180 一动不动，看上去像 bug，其实是"剩下的得花钱买"。
+	# 用锚点定位（70% 处、左右各 1px），血条宽度怎么变都不用重算。
+	_hp_cap = ColorRect.new()
+	_hp_cap.name = "RegenCap"
+	_hp_cap.color = Color(1.0, 1.0, 1.0, 0.34)
+	_hp_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hp_gauge.add_child(_hp_cap)
+	# 锚点手动写全，不用 set_anchors_preset：那个默认会把 offset 一起清零，
+	# 之后只改左右锚点会让高度停在 0（实测画出来是条 2×0 的隐形线）。
+	_hp_cap.anchor_left = Player.REGEN_CAP_RATIO
+	_hp_cap.anchor_right = Player.REGEN_CAP_RATIO
+	_hp_cap.anchor_top = 0.0
+	_hp_cap.anchor_bottom = 1.0
+	_hp_cap.offset_left = -1.0
+	_hp_cap.offset_right = 1.0
+	_hp_cap.offset_top = 2.0
+	_hp_cap.offset_bottom = -2.0
+	# 压在条上、垫在数字下：序号 1 = 紧跟 Bar 之后。放到最后会从"126 / 180"中间划过去。
+	_hp_gauge.move_child(_hp_cap, 1)
 
 	_xp_gauge = _make_gauge("XpGauge", Color(0.38, 0.74, 1.0), Vector2(260, 14), 10)
 	_xp_bar = _xp_gauge.get_node("Bar") as ProgressBar

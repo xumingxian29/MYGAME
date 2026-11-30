@@ -44,6 +44,17 @@ const REGEN_RATE: float = 0.0035
 ## 每 0.25 秒结算一次。逐帧 heal() 会逐帧发 health_changed，HUD 的血条与低血红边
 ## 就会以 60Hz 重建，看起来像条在自己抖。
 const REGEN_TICK: float = 0.25
+## 免费回血的天花板：脱战最多把血补到最大生命的 70%，最后 30% 永远得花钱或靠事件补。
+##
+## 2026-11-30 之前没有这一行，也就是"脱战可以一路回满"。削速率（0.6%→0.35%）之后
+## 配对数了一下，回血覆盖承伤只从 57% 掉到 49%——因为回血总量被"挨了多少打"封顶，
+## 速率降下来只是让血条补得慢一点、占空比从五成升到八成，总量几乎没变。
+## 速率是弱杠杆，位置才是强杠杆：只要允许回到 100%，商人那瓶药就永远是可选项。
+##
+## 选 70% 而不是 50%：现有非脱战补给只有 Boss 战后 15%、轻松档换幕 15%、药 30%。
+## 断奶线定在 70% 时，一场 Boss 胜利 + 一瓶药刚好能推回满血，
+## 但"连挨两波还没打死 Boss"的那段必须自己想办法——这正是要逼出来的决定。
+const REGEN_CAP_RATIO: float = 0.70
 const BODY_RADIUS: float = 14.0
 const FLASH_TIME: float = 0.18
 const FLASH_COLOR: Color = Color(2.2, 1.2, 1.2)
@@ -283,9 +294,14 @@ func _physics_process(delta: float) -> void:
 
 ## 脱战回血。两个受伤入口都会把 _regen_wait 重置成 REGEN_DELAY，
 ## 所以"一直在挨打"时这条曲线完全不工作——它只奖励成功脱离接触。
+##
+## 天花板 REGEN_CAP_RATIO 只约束这一条曲线：heal() 本身不设限，
+## 药、Boss 战补给、换幕补给该回多少回多少，能超过 70%。
 func _tick_regen(delta: float) -> void:
-	if health <= 0.0 or health >= max_health:
-		# 满血时也把累加器清掉，否则下一次掉血会立刻吐出一大口"攒着"的回复
+	var ceiling: float = regen_ceiling()
+	if health <= 0.0 or health >= ceiling:
+		# 满血（或已到天花板）时也把累加器清掉，
+		# 否则下一次掉血会立刻吐出一大口"攒着"的回复
 		_regen_acc = 0.0
 		return
 	if _regen_wait > 0.0:
@@ -296,9 +312,15 @@ func _tick_regen(delta: float) -> void:
 	if _regen_acc < REGEN_TICK:
 		return
 	var before: float = health
-	heal(max_health * REGEN_RATE * _regen_acc)
+	# 截到天花板上：不加 minf 的话最后一跳会冲过去（比如差 0.3 点却回 0.6 点）
+	heal(minf(max_health * REGEN_RATE * _regen_acc, ceiling - health))
 	regen_healed_total += health - before
 	_regen_acc = 0.0
+
+
+## 脱战能补到的血量上限。HUD 用它在血条上画那道刻度线。
+func regen_ceiling() -> float:
+	return max_health * REGEN_CAP_RATIO
 
 
 ## 自然回蓝。只在整数变化时才发信号：每帧发信号会让 HUD 每帧重建一次字符串，
