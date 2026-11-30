@@ -202,6 +202,25 @@ const SHOP_HEAL_RATIO: float = 0.30
 const SPIT_SPEED: float = 158.0
 const SPIT_DAMAGE: float = 7.0
 
+## 穿墙者：唯一会穿墙的怪，速度是玩家的 2.5 倍（见 Enemy.HUNTER_SPEED_MULT）。
+## 它的子弹比吐息快 58%（250 vs 158）——**穿墙 + 慢速**是没法躲的组合：
+## 你看不见它、它也打得到你，如果再慢，玩家只会觉得"莫名其妙掉血"。
+## 快 + 一条 460 像素的瞄准虚线，才构成"看见 → 侧移"这个动作。
+const HUNTER_SHOT_SPEED: float = 250.0
+const HUNTER_SHOT_DAMAGE: float = 9.0
+## 开场多久之后才可能出现。前 100 秒是玩家学基本循环的时间，
+## 这时候塞一只"墙没用、跑不掉"的怪，只会让人以为游戏坏了。
+const HUNTER_START_TIME: float = 100.0
+## 每次刷怪时变成穿墙者的概率。它是事件，不是常规兵种。
+## 5% 实测是每 18 秒一只（探针：110 秒里 6 只）——太密了，墙被废掉这件事
+## 会变成常态。2% 落在每 40~50 秒一只，刚好是"忘了它会来"的时候又来一次。
+const HUNTER_CHANCE: float = 0.02
+## 血量倍率。它不肉，但也不能一箭死：穿墙 + 2.5 倍速意味着
+## "打不死它"就永远甩不掉，所以血量必须落在"两三个照面能解决"的区间。
+const HUNTER_HP_SCALE: float = 1.5
+## 同屏上限。两只就已经没有走位空间了（见 Enemy._tick_hunter 的注释）。
+const HUNTER_MAX_ALIVE: int = 1
+
 ## Boss：血量按当期普通怪血量的 22 倍给。28 倍实测下来第一只 Boss 要打 14~49 秒：
 ## 22 秒那局是理想情况（玩家贴着打），49 秒那局是全程在跑、武器都在打小怪。
 ## 49 秒塞在章节里会让 Boss 变成接力赛，所以整体压一档；
@@ -1374,6 +1393,10 @@ func _spawn_enemy() -> void:
 	var big: bool = _elapsed > ELITE_START_TIME and randf() < ELITE_CHANCE
 	# 精英固定走普通行为，特殊行为只分给普通怪
 	var kind: int = Enemy.Kind.GRUNT if big else _roll_kind()
+	# 穿墙者在上面抽完之后再"顶掉"结果：它是事件怪，不该参与特殊怪的权重表
+	# （参与的话每一章的比例都会被它稀释，调整一次就得重排三张表）。
+	if not big and _can_spawn_hunter():
+		kind = Enemy.Kind.HUNTER
 	# 迷宫里"视野外的环"大概率落在墙里，所以直接让地图挑一个远处的可走格。
 	# 无地图时（旧自检直接调 _spawn_enemy）保持原来的环形刷法。
 	var at: Vector2 = player.global_position + _spawn_offset(randf() * TAU)
@@ -1447,6 +1470,13 @@ func _create_enemy(kind: int, big: bool, at: Vector2, minion: bool = false) -> v
 	var power: float = _power_scale()
 	hp *= power
 	speed *= minf(power, FLOOR_SPEED_CAP)
+	if kind == Enemy.Kind.HUNTER:
+		# 穿墙者的速度是**绝对值**：玩家的 2.5 倍，写成"相对玩家"而不是"相对普通怪"，
+		# 是因为它的整个设计前提是"跑不掉"。吃幕倍率的话第十幕会是玩家的 6 倍，
+		# 那不是"跑不掉"，是瞬移。
+		hp *= HUNTER_HP_SCALE
+		var base_speed: float = player.move_speed if is_instance_valid(player) else 240.0
+		speed = base_speed * Enemy.HUNTER_SPEED_MULT
 
 	var enemy := Enemy.new()
 	enemy.spawn_serial = _next_serial
@@ -1459,6 +1489,11 @@ func _create_enemy(kind: int, big: bool, at: Vector2, minion: bool = false) -> v
 	enemy.died.connect(_on_enemy_died)
 	enemy.hit.connect(_on_enemy_hit)
 	enemy.spit.connect(_on_enemy_spit)
+	enemy.hunter_shot.connect(_on_hunter_shot)
+	# 穿墙者进场给一声：它可能从任何方向穿墙过来，看不见的时候必须听得出
+	# "有东西进来了"。Boss 是次低频轰鸣，这个是高频玻璃声，不会混淆。
+	if kind == Enemy.Kind.HUNTER and audio != null:
+		audio.play("hunter_in")
 	world.add_child(enemy)
 	# 物理插值（project.godot 的 physics/common/physics_interpolation）会在
 	# "上一个 tick 的变换"和"这一个 tick 的变换"之间补帧。刚出生的节点上一个变换
@@ -2369,6 +2404,22 @@ func _apply_stage_look(stage: Dictionary) -> void:
 	queue_redraw()
 
 
+## 现在能不能再放一只穿墙者。
+## 三个条件缺一不可：开场够久、同屏没到上限、这次抽中了。
+## 上限做成"数一数现有几只"而不是计数器：怪会因为撞墙、超时、过图被清掉，
+## 计数器一旦漏减就会永久少一只，这种 bug 在台架上表现为"后半局再也没见过它"。
+func _can_spawn_hunter() -> bool:
+	if _elapsed < HUNTER_START_TIME:
+		return false
+	var alive: int = 0
+	for e in _enemies:
+		if is_instance_valid(e) and e.kind == Enemy.Kind.HUNTER:
+			alive += 1
+			if alive >= HUNTER_MAX_ALIVE:
+				return false
+	return randf() < HUNTER_CHANCE
+
+
 ## 按本章的权重表抽样特殊敌人。每章开场 INTRO_TIME 秒内只出普通小兵：
 ## 新章的第一印象必须是"看得懂的局面"，一进来就被吐息加自爆夹击，
 ## 玩家只会觉得难度是随机跳的，而不是"这一章更难"。
@@ -2401,6 +2452,24 @@ func _roll_kind() -> int:
 
 
 ## 吐息者开火：方向由敌人算好（含预判），子弹归 Game 生成，敌人不需要知道 world
+## 穿墙者的子弹：唯一的区别是 phase_walls=true，速度与伤害也单独配。
+## 单独一个函数而不是给 _on_enemy_spit 加参数：那个函数是"所有吐息共用"的，
+## 加一个默认 false 的 bool 会让"谁能穿墙"变成调用方记不记得传的事。
+func _on_hunter_shot(at: Vector2, direction: Vector2) -> void:
+	if not is_instance_valid(player):
+		return
+	var shot := EnemyShot.new()
+	shot.target = player
+	shot.maze = maze
+	shot.phase_walls = true
+	shot.velocity = direction * HUNTER_SHOT_SPEED
+	shot.damage = HUNTER_SHOT_DAMAGE * _power_scale()
+	shot.color = Color(0.88, 0.74, 1.0)
+	world.add_child(shot)
+	shot.global_position = at
+	shot.reset_physics_interpolation()
+
+
 func _on_enemy_spit(at: Vector2, direction: Vector2) -> void:
 	if not is_instance_valid(player):
 		return

@@ -13,6 +13,13 @@ const LIFETIME: float = 4.5
 ## 迷宫引用，由 Game 生成时注入。敌人子弹同样不能穿墙：
 ## 否则躲在拐角后面反而更危险，因为你看不见它、它却打得中你。
 var maze: MazeMap = null
+## 穿墙弹。目前只有穿墙者（Enemy.Kind.HUNTER）的子弹是 true：
+## 它整只怪都会穿墙，子弹不跟着穿的话，"墙对它无效"这件事就只成立一半——
+## 玩家会看到它从墙里钻出来，然后子弹被同一面墙挡住，逻辑上说不通。
+##
+## 这条例外必须由发射方显式打开，不能全局放开：普通吐息者和 Boss 弹幕
+## 一旦能穿墙，唯一的防守手段（绕拐角）就没了。
+var phase_walls: bool = false
 var velocity: Vector2 = Vector2.ZERO
 var damage: float = 8.0
 var target: Node2D = null
@@ -36,7 +43,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	global_position += velocity * delta
-	if maze != null and not maze.has_floor_at(global_position):
+	if maze != null and not phase_walls and not maze.has_floor_at(global_position):
 		queue_free()
 		return
 	_tick_homing(delta)
@@ -71,3 +78,10 @@ func _draw() -> void:
 	# 追踪弹多一道"锁定环"：玩家要能一眼分出"这发会拐弯，得持续跑"
 	if homing_turn > 0.0:
 		draw_arc(Vector2.ZERO, RADIUS + 6.5, 0.0, TAU, 18, Color(1.0, 0.62, 0.86, 0.75), 1.5, true)
+	# 穿墙弹：外面套一圈断开的虚线圈。它和追踪弹的区别必须一眼看出来——
+	# 一种是"跑不掉"，一种是"躲墙没用"，应对方式完全相反。
+	if phase_walls:
+		for i in range(6):
+			var a: float = TAU * float(i) / 6.0
+			draw_arc(Vector2.ZERO, RADIUS + 6.5, a, a + 0.62, 8,
+				Color(0.88, 0.78, 1.0, 0.85), 1.6, true)

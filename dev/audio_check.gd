@@ -66,11 +66,11 @@ func _settle(seconds: float = 3.0) -> void:
 func _test_specs() -> void:
 	print("\n[参数表]")
 	var ids: Array = GameAudio.SPECS.keys()
-	_check("音效数量 = 14（预期 14 个）", ids.size() == 14, "实际 %d" % ids.size())
+	_check("音效数量 = 15（预期 15 个）", ids.size() == 15, "实际 %d" % ids.size())
 
 	var expected: Array[String] = [
 		"shoot", "hit", "kill", "hurt", "pickup", "levelup", "card", "skill",
-		"boss_in", "boss_die", "zone", "dead", "clear", "ui",
+		"boss_in", "boss_die", "zone", "dead", "clear", "ui", "hunter_in",
 	]
 	for id in expected:
 		_check("存在音效 %s" % id, GameAudio.SPECS.has(id))

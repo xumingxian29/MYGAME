@@ -38,6 +38,9 @@ const SPECS: Dictionary = {
 	"dead":     {"voices": 1, "gap": 1.000, "jitter": 0.00, "db": -3.0,  "priority": true,  "paused_ok": true},
 	"clear":    {"voices": 1, "gap": 0.500, "jitter": 0.00, "db": -4.0,  "priority": true,  "paused_ok": true},
 	"ui":       {"voices": 2, "gap": 0.050, "jitter": 0.04, "db": -15.0, "priority": false, "paused_ok": true},
+	# 穿墙者进场。一局会响好几次，所以间隙要够长（0.9 秒），
+	# 否则两只前后脚出现时会叠成一声怪响。
+	"hunter_in":{"voices": 1, "gap": 0.900, "jitter": 0.00, "db": -8.0, "priority": true, "paused_ok": false},
 }
 
 ## voice 池大小。20 个够覆盖"一圈敌人同时死 + 玩家受伤 + 升级"这种极端叠加，

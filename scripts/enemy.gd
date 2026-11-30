@@ -13,6 +13,10 @@ signal hit(at: Vector2, tint: Color)
 ## 吐息者开火。方向由敌人算好（带预判），谁去生成子弹由 Game 决定：
 ## 敌人不知道 world 长什么样，也不该知道。
 signal spit(at: Vector2, direction: Vector2)
+## 穿墙者开火。单独一条信号而不是给 spit 加参数：这两种弹的差别在"能不能穿墙"，
+## 生成规则完全不同（速度、伤害、穿墙开关），用一个信号传一串可选参数
+## 只会让两个调用点互相牵制。
+signal hunter_shot(at: Vector2, direction: Vector2)
 
 ## Boss 血量过半换阶段。HUD 用它换血条颜色与文案，Game 用它补一记震动。
 signal boss_phase(phase: int)
@@ -33,7 +37,7 @@ signal boss_strike(at: Vector2, strike_radius: float)
 signal vulnerable_changed(active: bool)
 
 ## 敌人行为类型。数值全部在 Game 里按波次抽样，这里只管"怎么动、怎么打"。
-enum Kind { GRUNT, CHARGER, SPITTER, BOMBER, BOSS }
+enum Kind { GRUNT, CHARGER, SPITTER, BOMBER, BOSS, HUNTER }
 
 const TOUCH_COOLDOWN: float = 1.0
 ## 分离力权重。1.6 足够把重叠的怪推开，又不至于让它们绕着玩家转圈。
@@ -61,6 +65,30 @@ const SPIT_INTERVAL: float = 2.7
 const SPIT_MIN_RANGE: float = 235.0
 const SPIT_MAX_RANGE: float = 325.0
 const SPIT_LEAD_TIME: float = 0.3
+
+## 穿墙者：唯一会穿墙的怪，移动速度是玩家的 HUNTER_SPEED_MULT 倍，子弹也穿墙。
+##
+## 它要解决的问题是"墙太安全了"：之前所有威胁都能被一面墙挡掉，后期玩家其实是在
+## 找墙而不是在走位。穿墙者把墙从资源变成陷阱——躲拐角的策略对它无效，
+## 只有"打死它"这一条路，因为它比你快 2.5 倍，跑不掉。
+##
+## 三条约束保证它不是一个"必死事件"：
+##   1. 不造成接触伤害。以 2.5 倍速贴在身上还扣血的话，玩家会在一秒内死掉，
+##      而且死法既躲不开也看不懂。
+##   2. 开火前定住 0.45 秒画一条穿墙虚线。它的威胁全在弹道上，看得见就躲得掉。
+##   3. 同屏只放一只（见 Game._can_spawn_hunter）：两只就已经没有走位空间了。
+const HUNTER_SPEED_MULT: float = 2.5
+## 开火间隔。2.2 秒实测太松：它在中后期只活 4~6 秒，2.2 秒的间隔意味着
+## 玩家只来得及挨一发，还没来得及意识到"有东西穿墙过来了"。
+## 1.8 秒让它在同样的一生里开出两三发。
+const HUNTER_SHOT_INTERVAL: float = 1.8
+const HUNTER_SHOT_WINDUP: float = 0.45
+## 开火后的硬冷却：给玩家一个"这一发躲过了"的确认窗口，也让它不至于贴着连射
+const HUNTER_REST: float = 0.5
+## 它的"舒适距离"。比吐息者近一档：能穿墙意味着它不需要躲在远处，
+## 恰恰相反——贴得越近，玩家越看清它的瞄准线，威胁反而更可读。
+const HUNTER_KEEP_MIN: float = 150.0
+const HUNTER_KEEP_MAX: float = 260.0
 
 ## 自爆者：贴身到触发距离后闪烁，然后范围爆炸。逼玩家在它靠近前清掉或拉开。
 const BOMB_TRIGGER: float = 72.0
@@ -270,6 +298,10 @@ var kind: int = Kind.GRUNT
 ## 是不是 Boss 召唤出来的。一场 Boss 战会召出十几到三十只，Boss 一死它们必须跟着走
 ## （见 Game._detonate_minions）——留着的话战后 3 秒无敌一结束就是一片贴身。
 var minion: bool = false
+## 穿墙。true 时移动不吃迷宫约束、也不走流场（流场是"绕墙走"，对它没意义）。
+## 只有穿墙者是 true，由 Game 在造怪时按 Kind 打开——做成字段而不是判断
+## `kind == Kind.HUNTER`，是为了自检能只开"穿墙"这一项，把行为与机制分开测。
+var phasing: bool = false
 ## Boss 名字，显示在屏顶血条上。普通敌人留空。
 var boss_name: String = ""
 ## 分离时是否不被推动。Boss 半径是小怪的 3 倍，如果也参与位置修正，
@@ -292,6 +324,11 @@ var _last_target: Vector2 = Vector2.ZERO
 var _has_last_target: bool = false
 ## 自爆者是否已点燃引线
 var _fused: bool = false
+## 穿墙者的开火状态：0 走位 / 1 瞄准（定住，画虚线） / 2 冷却
+var _hunter_phase: int = 0
+var _hunter_t: float = 0.0
+## 瞄准线方向。在进入瞄准的那一帧锁定——跟瞄等于必中，那不是威胁是结算。
+var _hunter_aim: Vector2 = Vector2.RIGHT
 ## 闪白剩余时长。用倒数计时而不是 Tween：高密度下每秒会有上千次受击，
 ## create_tween() 会持续分配对象，而且同一敌人连续受击时多个 Tween 会互抢 modulate。
 var _flash_t: float = 0.0
@@ -350,8 +387,9 @@ func configure(p_health: float, p_speed: float, p_big: bool, p_kind: int = Kind.
 	max_health = p_health
 	_health = p_health
 	_speed = p_speed
-	# 精英永远走普通行为：精英吐息者一次吐一片，难度会直接失控
-	kind = Kind.GRUNT if p_big else p_kind
+	# 精英永远走普通行为：精英吐息者一次吐一片，难度会直接失控。
+	# 穿墙者本身就是一个"精英身份"，所以它不吃这条覆盖——它由 Game 直接指定 kind。
+	kind = Kind.GRUNT if p_big and p_kind != Kind.HUNTER else p_kind
 	if p_big:
 		tier = 1
 		radius = 17.0
@@ -385,6 +423,16 @@ func configure(p_health: float, p_speed: float, p_big: bool, p_kind: int = Kind.
 			touch_damage = 0.0
 			xp_value = 12
 			_color = Color(0.96, 0.84, 0.30)
+		Kind.HUNTER:
+			# 比普通怪大一圈、比精英小：玩家要能在一屏里认出"就是这一只"，
+			# 但又不能大到像个 Boss。tier 记 1，结算面板算进精英击杀。
+			tier = 1
+			radius = 13.0
+			# 不造成接触伤害（见 HUNTER_* 注释）。它的伤害全在穿墙弹上。
+			touch_damage = 0.0
+			xp_value = 30
+			phasing = true
+			_color = Color(0.80, 0.64, 1.0)
 	queue_redraw()
 
 
@@ -420,6 +468,12 @@ func _ready() -> void:
 		_health = max_health
 	if kind != Kind.BOSS:
 		_drift = randf_range(-0.4, 0.4)
+	# 穿墙者的第一枪要来得早。探针实测它的寿命是 1.6 / 1.7 / 6.4 / 13.6 秒，
+	# 按常规节奏（1.8 秒才开第一枪）有一半概率"一发没放就被打死"，
+	# 那它就退化成一只血厚一点的普通怪。0.55 秒进瞄准、1.0 秒出手，
+	# 保证它至少能让玩家看见那条虚线。
+	if kind == Kind.HUNTER:
+		_hunter_t = maxf(HUNTER_SHOT_INTERVAL - HUNTER_SHOT_WINDUP - 0.55, 0.0)
 	queue_redraw()
 
 
@@ -443,6 +497,8 @@ func _physics_process(delta: float) -> void:
 			_tick_bomber(delta, dist)
 		Kind.BOSS:
 			_tick_boss(delta, dir, dist)
+		Kind.HUNTER:
+			_tick_hunter(delta, dir, dist)
 		_:
 			_move_toward(dir, delta)
 			_touch(dist, touch_damage)
@@ -477,12 +533,13 @@ func _move_toward(dir: Vector2, delta: float, speed_scale: float = 1.0) -> void:
 	var steer: Vector2 = (steered + separation * SEPARATION_WEIGHT).limit_length(1.0)
 	# 迷宫里沿 BFS 流场绕墙走，直线只在"这格不可达"时退化用；
 	# 分离力照样叠上去，否则走廊里几十只怪会完全重合。
-	if maze != null:
+	# 穿墙者两条都不吃：流场是"绕墙走"，约束是"别进墙"——它把墙当空气。
+	if maze != null and not phasing:
 		var flow: Vector2 = maze.flow_dir(global_position)
 		if flow != Vector2.ZERO:
 			steer = (flow + separation * SEPARATION_WEIGHT).limit_length(1.0)
 	var to: Vector2 = global_position + steer * _current_speed() * speed_scale * delta
-	if maze != null:
+	if maze != null and not phasing:
 		to = maze.constrain(global_position, to, radius)
 	global_position = to  # interp-ok: 连续位移（+= 的等价写法，to 由上一步推出来）
 
@@ -581,6 +638,55 @@ func _explode() -> void:
 	hit.emit(global_position, _color)
 	died.emit(self, xp_value)
 	queue_free()
+
+
+## 穿墙者：走位 → 定住瞄准 → 开一枪穿墙弹 → 冷却。
+##
+## 它不追着玩家跑，而是保持 150~260 的距离绕——因为它的伤害是远程的，
+## 而且它比玩家快 2.5 倍，真追起来玩家会一直贴脸挨打却看不懂发生了什么。
+##
+## 三条不被写进代码但必须成立的手感前提：
+##   1. 不能同时在两只以上（Game._can_spawn_hunter 卡着）。两只就会出现
+##      "左边一发穿墙弹、右边一发穿墙弹"，玩家没有任何解。
+##   2. 瞄准必须定住。跟瞄 = 必中 = 纯伤害结算，玩家学不到东西。
+##   3. 不能有接触伤害。它贴着跑是常态，贴着还扣血就等于持续掉血光环。
+func _tick_hunter(delta: float, dir: Vector2, dist: float) -> void:
+	_hunter_t += delta
+	match _hunter_phase:
+		0:
+			# 走位。远近都用全速——2.5 倍速下"慢一点"反而会让它卡在半路，
+			# 而中间距离只横移：横移是它唯一"看起来在思考"的动作。
+			if dist > HUNTER_KEEP_MAX:
+				_move_toward(dir, delta)
+			elif dist < HUNTER_KEEP_MIN:
+				_move_toward(-dir, delta)
+			else:
+				var side: float = 1.0 if _drift >= 0.0 else -1.0
+				_move_toward(dir.orthogonal() * side, delta, 0.5)
+			if _hunter_t >= HUNTER_SHOT_INTERVAL - HUNTER_SHOT_WINDUP:
+				_hunter_phase = 1
+				_hunter_t = 0.0
+				# 锁定在这一帧：玩家看到的虚线就是他该躲开的方向
+				_hunter_aim = dir
+				queue_redraw()
+		1:
+			# 瞄准定身。这 0.45 秒是玩家唯一的反应窗口，所以它一帧都不能动，
+			# 否则虚线画在 A、子弹飞向 B，读招就变成了猜。
+			if _hunter_t >= HUNTER_SHOT_WINDUP:
+				_hunter_phase = 2
+				_hunter_t = 0.0
+				hunter_shot.emit(global_position, _hunter_aim)
+				queue_redraw()
+		_:
+			# 冷却。慢走，给玩家一个"这一发躲过了"的确认，再进下一轮
+			_move_toward(dir, delta, 0.35)
+			if _hunter_t >= HUNTER_REST:
+				_hunter_phase = 0
+				_hunter_t = 0.0
+				queue_redraw()
+	_touch(dist, touch_damage)
+	# 每帧重画：那圈断续外环要转。屏上最多一只，这点开销换"它在呼吸"的手感。
+	queue_redraw()
 
 
 ## Boss：追击 → 连招 → 硬直窗口 → 追击，中途两次血量崩解。
@@ -1012,6 +1118,26 @@ func _draw_kind_marks() -> void:
 				var angle: float = TAU * 0.25 * float(i)
 				var unit: Vector2 = Vector2(cos(angle), sin(angle))
 				draw_line(unit * radius * 0.85, unit * radius * 1.45, Color(0.5, 0.36, 0.08, 0.9), 2.0)
+		Kind.HUNTER:
+			# 断续外环 = "它能穿墙"。和追踪弹那圈锁定环是同一套视觉语言
+			# （断开的圆 = 不规则、会拐弯 / 会穿墙），玩家看两次就记住了。
+			for i in range(8):
+				var ha: float = TAU * float(i) / 8.0 + _hunter_t * 0.6
+				draw_arc(Vector2.ZERO, radius + 5.0, ha, ha + 0.48, 6,
+					Color(0.86, 0.74, 1.0, 0.72), 1.6, true)
+			if _hunter_phase == 1:
+				# 瞄准线画成虚线，而且画满 460 像素：玩家要能看出"这发会从哪个方向
+				# 穿过墙过来"。只让枪口发亮是不够的——墙后的人根本看不见枪口。
+				var ht: float = clampf(_hunter_t / HUNTER_SHOT_WINDUP, 0.0, 1.0)
+				var aim: Vector2 = _hunter_aim if _hunter_aim != Vector2.ZERO else Vector2.RIGHT
+				var alpha: float = 0.22 + 0.55 * ht
+				var d: float = 0.0
+				while d < 460.0:
+					draw_line(aim * d, aim * minf(d + 15.0, 460.0),
+						Color(0.95, 0.82, 1.0, alpha), 2.0 + 1.5 * ht)
+					d += 26.0
+				draw_arc(Vector2.ZERO, radius + 9.0, 0.0, TAU, 26,
+					Color(0.95, 0.82, 1.0, 0.35 + 0.5 * ht), 2.5, true)
 		Kind.BOSS:
 			_draw_boss_marks()
 

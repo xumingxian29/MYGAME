@@ -289,6 +289,24 @@ def sfx_clear():
     return finish(gen(dur, f), 0.7)
 
 
+def sfx_hunter_in():
+    """穿墙者出现：玻璃质地的下滑音。
+
+    不能做成 Boss 那条次低频轰鸣——它一局要响好几次，第二十次听到的应该是
+    "又是它"，而不是"Boss 来了"。高频 + 短，是为了从密集的打击音里穿出来：
+    这个提示音的任务是告诉玩家"现在有一发会穿墙的弹正在瞄你"，漏听就是白挨。
+    """
+    dur = 0.30
+
+    def f(t, d):
+        freq = sweep(t, d, 1560.0, 680.0, 0.7)
+        glass = math.sin(TAU * freq * t) + 0.35 * math.sin(TAU * freq * 2.02 * t)
+        n = _rng.uniform(-1.0, 1.0) * 0.25 * math.exp(-t * 12.0)
+        return (glass * 0.8 + n) * env_ad(t, d, 0.012, 9.0)
+
+    return finish(highpass(lowpass(gen(dur, f), 5200.0), 600.0), 0.55)
+
+
 def sfx_ui():
     """UI 点击：40ms 轻点。菜单里会连着点，必须轻。"""
     dur = 0.05
@@ -305,6 +323,9 @@ SFX = [
     ("pickup", sfx_pickup), ("levelup", sfx_levelup), ("card", sfx_card), ("skill", sfx_skill),
     ("boss_in", sfx_boss_in), ("boss_die", sfx_boss_die), ("zone", sfx_zone),
     ("dead", sfx_dead), ("clear", sfx_clear), ("ui", sfx_ui),
+    # 追加在最后：前面的音效共用同一个 _rng 序列，插在中间会让所有
+    # 噪声成分变一遍——那是"改了音效"，不是"加了一个音效"。
+    ("hunter_in", sfx_hunter_in),
 ]
 
 
