@@ -13,7 +13,7 @@
 // 只接管三个后缀：html / js / png 交给浏览器自己的 HTTP 缓存，SW 不掺和——
 // 少一层就很难写出"改了代码但玩家拿不到"的 bug。
 
-const BUILD = '33c3d62f0a';
+const BUILD = 'da4b8f57c1';
 const CACHE = 'ns-assets-' + BUILD;
 // 与 index.html 的 GODOT_CONFIG 一一对应（executable = "index"）
 const ASSETS = [
