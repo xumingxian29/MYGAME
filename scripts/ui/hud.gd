@@ -56,11 +56,7 @@ var _mp_ready: bool = false
 ## 触屏模式下文案换成"点按"，结算面板补两个可点按钮——手机上没有空格键，也没有 R / P
 var _touch_mode: bool = false
 var _stats_label: Label
-## 破甲弹存量。Boss 血条只在 Boss 战时出现，但"我还有几发"平时也得看得见——
-## 玩家需要据此决定"要不要为了捡弹绕一次路"。
-var _breach_label: Label
-## 金币。放在破甲弹下面：两者都是"能换成战力的资源"，
-## 排在一起玩家扫一眼就知道自己攒了多少资本。
+## 金币。资源读数只剩它一个：玩家扫一眼就知道自己攒了多少资本。
 var _gold_label: Label
 var _next_label: Label
 var _name_label: Label
@@ -79,7 +75,7 @@ var _boss_panel: PanelContainer
 var _boss_bar: ProgressBar
 var _boss_name_label: Label
 var _boss_phase_label: Label
-## 状态字：攻击中 / 破甲 2.4s。这是整场 Boss 战里唯一"每秒都在变"的信息，
+## 状态字：攻击中 / 硬直 1.7s / 崩解。这是整场 Boss 战里唯一"每秒都在变"的信息，
 ## 玩家打 Boss 时视线本来就压在血条上，不需要再去找别的地方。
 var _boss_state_label: Label
 ## 王座厅的名次（"2/5"）。空串表示这是一只普通关底，
@@ -88,7 +84,7 @@ var _boss_rank: String = ""
 ## 缓存当前状态，避免 10Hz 的刷新每次都重建 StyleBox 与主题色覆盖
 var _boss_vulnerable: bool = false
 var _boss_state_text: String = ""
-## 当前阶段：破甲窗口会把血条换成金色，窗口结束要能换回本阶段的颜色
+## 当前阶段：硬直窗口会把血条换成金色，窗口结束要能换回本阶段的颜色
 var _boss_phase_value: int = 0
 ## 章节栏：标题 + 进度条。进度条在 Boss 战期间停在一半（章节时钟也停着），
 ## 打完 Boss 换章时归零，所以"条走到头"和"Boss 出现"在玩家眼里是同一件事。
@@ -224,10 +220,7 @@ func _build() -> void:
 	_zone_label = _make_label("", 13, Color(0.78, 0.66, 1.0))
 	corner.add_child(_zone_label)
 
-	# 破甲弹紧跟在安全区下面：这两条都是"资源/时限"，都属于"现在必须知道"的一类。
-	_breach_label = _make_label("", 14, Color(1.0, 0.82, 0.42))
-	corner.add_child(_breach_label)
-
+	# 金币紧跟在安全区下面：这两条都是"现在必须知道"的一类。
 	_gold_label = _make_label("", 14, Color(1.0, 0.86, 0.34))
 	corner.add_child(_gold_label)
 
@@ -382,7 +375,7 @@ func _build_boss_bar() -> void:
 	_boss_phase_label.custom_minimum_size = Vector2(64, 0)
 	row.add_child(_boss_phase_label)
 
-	# 状态字（攻击中 / 破甲 2.4s）放最右。给了最小宽度：
+	# 状态字（攻击中 / 硬直 1.7s）放最右。给了最小宽度：
 	# 倒计时每 0.1 秒变一次字，不给宽度的话整条血条会跟着左右抖。
 	_boss_state_label = _make_label("", 13, Color(0.72, 0.80, 0.94))
 	_boss_state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -626,19 +619,6 @@ func set_zone_status(text: String, danger: bool) -> void:
 		)
 
 
-## 破甲弹存量。0 发时换成暗红并补一句"打不动"——
-## 只显示"×0"的话，玩家会以为是自己没打中，而不是"根本没带弹"。
-func set_breach(count: int) -> void:
-	if _breach_label == null:
-		return
-	if count > 0:
-		_set_text(_breach_label, "破甲弹 ×%d" % count)
-		_breach_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.42))
-	else:
-		_set_text(_breach_label, "破甲弹 ×0")
-		_breach_label.add_theme_color_override("font_color", Color(0.55, 0.58, 0.66))
-
-
 ## 金币读数。0 也要显示（不是"-"）：玩家需要知道自己"差多少"，
 ## 商人的价格标签才有参照物。
 func set_gold(amount: int) -> void:
@@ -834,7 +814,7 @@ func show_boss(boss_name: String, style: String = "", rank: String = "") -> void
 	_boss_rank = rank
 	if _boss_phase_label != null:
 		_boss_phase_label.custom_minimum_size = Vector2(112.0 if not rank.is_empty() else 64.0, 0.0)
-	# 上一只 Boss 的"破甲"状态不能带过来：留着的话新 Boss 一出场血条就是金色
+	# 上一只 Boss 的"硬直"状态不能带过来：留着的话新 Boss 一出场血条就是金色
 	_boss_vulnerable = false
 	_boss_state_text = ""
 	if _boss_state_label != null:
@@ -855,14 +835,20 @@ func set_boss_phase(phase: int) -> void:
 	if _boss_phase_label == null:
 		return
 	_boss_phase_value = phase
-	var text: String = "第二阶段" if phase >= 1 else "第一阶段"
+	# 1 = 一阶段（未崩解）/ 2 = 二阶段 / 3 = 狂怒（两次崩解都过了）。
+	# 崩解信号传来的是"用掉了几次断点"，所以 2 就是狂怒。
+	var text: String = "第一阶段"
+	if phase >= 2:
+		text = "狂怒"
+	elif phase >= 1:
+		text = "第二阶段"
 	if not _boss_rank.is_empty():
 		text = "%s · %s" % [_boss_rank, text]
 	_set_text(_boss_phase_label, text)
 	_refresh_boss_fill()
 
 
-## 血条颜色的唯一出口：破甲窗口的金色优先级高于阶段色。
+## 血条颜色的唯一出口：硬直窗口的金色优先级高于阶段色。
 ## 只在这里改 fill，是因为 set_boss_state 每秒会被调用 10 次，
 ## 每次 add_theme_stylebox_override 都会新建一个 StyleBox。
 func _refresh_boss_fill() -> void:

@@ -200,9 +200,9 @@ const ENDINGS: Dictionary = {
 		"name": "烧掉的路",
 		"title": "你走出了城堡",
 		"gate": "西门外 · 灰烬",
-		"lead": "你一路都在往弹上押",
+		"lead": "你一路都在往自己身上押",
 		"lines": [
-			"你不是推开门，是把门打穿的。",
+			"你不是推开门，是一路淌着血走出来的。",
 			"身后没有城堡了，也没有路，灰落在肩上像雪。",
 			"你逃出来了。只是没有第二个地方可以逃。",
 		],
@@ -240,18 +240,18 @@ const ENDING_ORDER: Array[String] = ["dawn", "throne", "ash", "gold", "mixed"]
 
 ## 门的四种奖励 → 结局。键是 Game 记账用的短名，不是 Portal.Reward 的枚举值：
 ## 剧情表不该认识玩法层的枚举（Story 是纯数据，反过来 Portal 还要读 Story 的文案）。
-const CHOICE_KEYS: Array[String] = ["card", "card2", "breach", "gold"]
+const CHOICE_KEYS: Array[String] = ["card", "card2", "heal", "gold"]
 const CHOICE_ENDING: Dictionary = {
 	"card": "dawn",
 	"card2": "throne",
-	"breach": "ash",
+	"heal": "ash",
 	"gold": "gold",
 }
 ## 结算面板与确认面板上的单字标签。四门四字，玩家一眼能对上是哪扇门。
 const CHOICE_LABELS: Dictionary = {
 	"card": "稳",
 	"card2": "贪",
-	"breach": "战",
+	"heal": "血",
 	"gold": "财",
 }
 ## 票数不超过这个值就算"没有主导"→ 走杂色结局。

@@ -28,7 +28,7 @@ signal boss_homing(at: Vector2, count: int)
 ## 裂地：在指定位置落一处地裂。落点由 Boss 算（它知道玩家在哪、跑多快），
 ## 具体的地面预警与伤害结算归 Game——和"敌人不碰 world"是同一条边界。
 signal boss_strike(at: Vector2, strike_radius: float)
-## 破甲窗口开/关。HUD 换字体颜色、Game 播提示音都靠它：
+## 可击破窗口（硬直 / 崩解）开/关。HUD 换字体颜色、Game 播提示音都靠它：
 ## 这是玩家唯一能输出的几秒，切换必须有一个"看得见听得见"的仪式感。
 signal vulnerable_changed(active: bool)
 
@@ -41,21 +41,10 @@ const SEPARATION_WEIGHT: float = 1.6
 ## 受击闪白时长（秒）
 const FLASH_TIME: float = 0.14
 const FLASH_COLOR: Color = Color(2.6, 2.6, 2.6)
-## 破甲弹打穿壳之后的固定伤害。**不吃武器倍率、不吃卡片加成**——
-## 这是整个机制的意义所在：后期卡片再多，对 Boss 的输出也只由"捡到几发"决定。
-const BREACH_HIT_DAMAGE: float = 40.0
-## 同一只 Boss 两次"吃弹"之间的最短间隔。轨道武器每帧都贴在 Boss 身上，
-## 没有这个间隔一发弹只活 1/60 秒；有了它，上限就是每秒 4 发。
-const BREACH_LOCK_TIME: float = 0.25
-## 穿甲弹在窗口内命中时给窗口续多久。0.6 秒 = 玩家打两发的间隔，
-## 也就是说"手上有弹、打得够准"可以把一只 Boss 的窗口无限续住——
-## 这个上限由弹量控制，不由时间控制，所以不会出现"永远打不动/永远能打"的失衡。
-const AP_WINDOW_BONUS: float = 0.6
-## 窗口外命中：只给半额伤害，但会把 Boss 直接打进破甲。
-## 半额是为了让"开窗"本身有代价，不然最优解会变成"隔着壳无脑灌弹"。
-const AP_OPEN_DAMAGE_RATIO: float = 0.5
 ## 打在壳上的冷色闪光，和普通受击的白色闪光区分开：
 ## 白色代表"掉血了"，冷色代表"这一下没用"。
+## 壳不再由消耗品打开（见下方 Boss 循环），但这道反馈仍然必要：
+## 玩家必须能分辨"我打空了"和"我打得不够疼"，否则会以为武器坏了。
 const SHELL_FLASH_COLOR: Color = Color(0.72, 0.82, 1.0)
 
 ## 冲锋者：站定蓄力 → 直线冲刺 → 僵直。三段节奏给了玩家"看预警 → 侧移 → 反击"的窗口。
@@ -85,7 +74,21 @@ const BOMB_DAMAGE: float = 24.0
 ## 三只 Boss 曾经共用一套招式（一阶段冲击波/召唤、二阶段弹幕/冲锋），
 ## 结果除了名字和颜色，打起来一模一样——第三只 Boss 和第一只的唯一区别就是血更多。
 ## 现在按 kit 给每只一套轮换表（见 BOSS_KIT_TABLES）：招式池一样，节奏不一样。
-const BOSS_PHASE_TWO_RATIO: float = 0.5
+## Boss 在一阶段 → 二阶段的断点上崩解，而不是"血过一半就默默换招"。
+## 断点的意义有三条：给玩家一个明确的段落感；让高 DPS 不能一波窗口打穿两条血；
+## 给换招表一个不会被误读成"它卡住了"的仪式。
+##
+## 66 / 33 而不是 50：三个段落长度接近（34% / 33% / 33%），
+## 每段至少容纳 2~3 个硬直窗口。断点定在 50 的话第一段占一半血，
+## 玩家会先打很久才第一次看到它变招，"这只有两个阶段"的印象就固化了。
+const BOSS_BREAK_ONE: float = 0.66
+const BOSS_BREAK_TWO: float = 0.33
+## 崩解时长。1.8 秒：够打空一个窗口的量，但不至于长到"崩解就是输出的主场"。
+## 崩解是奖励，主战场仍然是每轮连招之后的硬直窗口。
+const BOSS_BREAKDOWN_TIME: float = 1.8
+## 第二次断点只踉跄这么多。它已经狂怒、招表更挤，这一段不是"白送",
+## 而是"打断当前这一招"——作用是把玩家的连段接上去，不是给他一个完整窗口。
+const BOSS_STAGGER_TIME: float = 0.6
 ## 6 → 4：连招让"召唤"出现的频率变高了（原来每 3~4 招一次，现在每轮连招都可能轮到），
 ## 数量不减的话 Boss 战里的怪会从 18 只涨到 45 只——那不是"Boss 战有压力"，
 ## 是"Boss 战变成了清屏"，而且玩家根本没空去打 Boss。
@@ -121,12 +124,12 @@ const BOSS_STRIKE_LEAD: float = 0.55
 ## （226×0.8≈180），所以「看到环就往外走」刚好能跑出去，晚一步就会被扫到。
 const BOSS_SHOCK_RADIUS: float = 168.0
 const BOSS_SHOCK_TELEGRAPH: float = 0.85
-const BOSS_SHOCK_DAMAGE: float = 15.0
+const BOSS_SHOCK_DAMAGE: float = 16.0
 ## 巨浪：潮主二阶段的招牌。半径 250、前摇 1.25 秒——更疼也更慢，
 ## 在圈内站着不动必死，但给足了"往外跑"的时间。
 const BOSS_TIDE_RADIUS: float = 250.0
 const BOSS_TIDE_TELEGRAPH: float = 1.25
-const BOSS_TIDE_DAMAGE: float = 20.0
+const BOSS_TIDE_DAMAGE: float = 22.0
 const BOSS_BARRAGE_COUNT: int = 14
 const BOSS_CHARGE_WINDUP: float = 0.7
 const BOSS_CHARGE_DASH: float = 0.5
@@ -144,41 +147,60 @@ const BOSS_HOMING_WINDUP: float = 0.7
 const BOSS_INTRO_TIME: float = 1.1
 
 ## ---------------------------------------------------------------- Boss 循环
-## 一场 Boss 战是「追击 → 连招 → 破甲窗口 → 追击」的循环，而不是"随时可以打"。
+## 一场 Boss 战是「追击 → 连招 → 硬直窗口 → 追击」的循环，而不是"随时可以打"。
 ##
-## 为什么要这么改：壳把 Boss 和玩家强度解耦之后，实测射手 3 场 Boss 各 8~9 秒打完
-## （破甲锁 0.25s，12 发弹 3 秒就能倾泻完），战士却要 39 秒（他只是捡得慢）。
-## 也就是说原来的时长完全由"手上攒了几发弹"决定，玩家做什么都不影响——
-## 既没有节奏，也谈不上难度。加了窗口之后，单场最短时长被钉在"窗口数 × 一轮时长"，
-## 和 DPS 无关；打得好是"每个窗口都装满"，打得差是"窗口开了你还在圈外"。
+## 这里曾经有一层"壳"：普通武器完全打不进去，只有捡来的破甲弹能穿，一发固定 40 点。
+## 它解决了一个真问题（把 Boss 时长和玩家 DPS 解耦），但代价是 Boss 战的主角从
+## "躲招"变成了"数弹"——捡得多的人 8 秒打完，捡得少的人 39 秒，玩家做什么几乎不影响结果。
+## 破甲弹删掉之后，壳的规则保留、打开它的代价从"消耗一发弹"换成"读完一轮连招"：
+##   出招与追击 → 免疫（冷色闪光，告诉玩家"它还在动作里"）
+##   连招放完   → 硬直 2.6 秒，全武器满额伤害
+## 于是"输出时间"变成玩家躲招挣来的，而不是背包里攒来的。
+##
+## 高 DPS 的另一个出口是血量断点（见 BOSS_BREAK_ONE）：窗口内伤害再高也打不穿断点，
+## 到点强制崩解、换招。没有这道闸门，后期成型的卡组会在一个窗口里秒掉两条血，
+## 三阶段设计就退化成了过场动画。
 const BOSS_STATE_CHASE: int = 0
 const BOSS_STATE_ATTACK: int = 1
 const BOSS_STATE_VULNERABLE: int = 2
+const BOSS_STATE_BREAKDOWN: int = 3
 
-## 一轮连招里排几招。一阶段 3 招、二阶段 4 招：
+## 一轮连招里排几招。一阶段 3 招、二阶段 5 招：
 ## 二阶段的压迫感来自"喘不过气的连招"，而不是单纯多放几发。
-## 3 招大约是 4.1 秒的连续出招——比破甲窗口（3.0s）长，这是有意的：
+## 3 招约 3.7 秒的连续出招——比硬直窗口（2.6s）长，这是有意的：
 ## "躲"必须比"打"更久，否则整场战斗会变成轮流互殴，读招就没有价值了。
 const BOSS_COMBO_ONE: int = 3
-const BOSS_COMBO_TWO: int = 4
+const BOSS_COMBO_TWO: int = 5
 ## 起手抬手与两招之间的间隔。间隔不是"空转"——它是玩家躲完一招之后
 ## 唯一的呼吸空当，也是读下一招前摇的起点。低于 0.4 秒连招就没有节奏感了。
 const BOSS_ATTACK_WINDUP: float = 0.55
-const BOSS_MOVE_GAP: float = 0.5
-## 破甲窗口。3.0 秒是按"从 300 距离跑回来（240 移速约 1.2s）+ 打出 3~4 发"定的：
-## 低于 2.5 秒，"跑回来"这件事本身会变成惩罚；高于 4 秒，一次窗口就能把弹打空，
-## 窗口就没有意义了。它必须短于连招段（约 4.1s），否则节奏是"打多躲少"，会反过来。
-const BOSS_VULN_TIME: float = 3.0
+const BOSS_MOVE_GAP: float = 0.44
+## 硬直窗口。2.6 秒是按"从 300 距离跑回来（240 移速约 1.2s）+ 打满一轮"定的：
+## 低于 2.2 秒，"跑回来"这件事本身会变成惩罚；高于 3.0 秒，一次窗口就能把整套
+## 冷却打完，窗口就不再是"抢出来的"而是"等出来的"。
+## 旧值是 3.0（那版要留时间打 3~4 发弹）；壳没了之后输出是连续的，
+## 3.0 会明显偏长，所以收紧到 2.6。
+const BOSS_VULN_TIME: float = 2.6
 ## 追击阶段：走向玩家，最多追这么久；进到 200 以内就提前开打。
 ## 没有这一段的话 Boss 全程定身，玩家退到射程外它就永远打不到人也打不着它。
-const BOSS_CHASE_TIME: float = 2.4
+## 1.6 而不是 2.4：追击段是整场战斗里唯一"既不危险也不给输出"的时间。
+## 它存在的意义只是让 Boss 走进射程，走到就该打——拖长它等于把战斗变慢而不变难。
+const BOSS_CHASE_TIME: float = 1.6
 ## 150 而不是 200：200 时它站在近战射程（刀 100 + 半径 38）之外出招，
-## 窗口一开玩家还得先走两步——而窗口只有 3 秒。站到 150 之内再开打，
+## 窗口一开玩家还得先走两步——而窗口只有 2.6 秒。站到 150 之内再开打，
 ## "躲招"和"贴上去打"才在同一段距离里，不然近战职业的窗口天生比远程短一截。
 const BOSS_CHASE_RANGE: float = 150.0
-## 破甲窗口里的移动速度倍率。半速：它会蹭过来，但永远追不上玩家，
-## "迎上去打"是玩家的选择，不是被迫的近身。
-const BOSS_VULN_MOVE_SCALE: float = 0.5
+## 硬直窗口里的移动速度倍率。
+## 0.5 是壳还在时的值：那时输出靠破甲弹，远程就能打，它慢一点没关系。
+## 壳删掉之后输出必须贴身，0.5 会让近战职业在每个窗口里花掉大半时间在跑路——
+## 实测每窗口只砍进 1~2 刀，Boss 战被拖到 68 秒。0.8 让它在窗口里主动压上来
+## （仍然慢于玩家，想拉开还是拉得开），把"跑路时间"还给输出。
+const BOSS_VULN_MOVE_SCALE: float = 1.0
+## 狂怒（打完第二个断点之后）。玩家已经打掉三分之二的血，这时候再靠"多放一招"
+## 制造压力是没用的——真正的压力来自节奏：它更快、招与招之间更挤。
+## 15% 速度 + 20% 间隔收缩，正好把"我已经赢了"的松懈感打断，又不至于变成换了一只 Boss。
+const BOSS_ENRAGE_SPEED_SCALE: float = 1.15
+const BOSS_ENRAGE_GAP_SCALE: float = 0.80
 
 ## 三套招式轮换表。每套 4 招，一阶段与二阶段各一张——
 ## 二阶段要换的是节奏（更激进的招），而不是单纯提高频率。
@@ -210,7 +232,7 @@ const BOSS_KIT_COLORS: Array[Color] = [
 ]
 ## Boss 基础速度只有普通怪的 55%（在 Game 里乘），玩家能轻松拉开——
 ## 但拉得太开就追不上战斗了，所以超过这个距离直接加速追。
-const BOSS_CATCHUP_DIST: float = 620.0
+const BOSS_CATCHUP_DIST: float = 380.0
 const BOSS_CATCHUP_SCALE: float = 2.1
 
 var target: Node2D = null
@@ -234,7 +256,7 @@ var touch_damage: float = 8.0
 ## 乘在**所有伤害出口**上（接触、冲刺、自爆、Boss 冲击波、Boss 冲撞），
 ## 而不是乘在血量或速度这类单个字段——"全部属性 +10%"必须是一条全出口的规则，
 ## 漏掉任何一条，玩家就会找到"只吃那一种伤害"的躲避方式。
-## Boss 的 power_scale 恒为 1.0：它的血量是按破甲弹发数配平的，不参与楼层放大。
+## Boss 的 power_scale 恒为 1.0：它的血量是按"一轮连招一个窗口"的节奏配平的，不参与楼层放大。
 var power_scale: float = 1.0
 var xp_value: int = 1
 ## 迷宫地图由 Game 在造怪时注入；为 null 时保持原来的直线追击（自检单跑怪也安全）。
@@ -275,11 +297,13 @@ var _fused: bool = false
 var _flash_t: float = 0.0
 ## 这次闪光是"打在壳上"还是"打掉血"。决定 _tick_flash 用冷色还是白色
 var _flash_shell: bool = false
-## 破甲锁：>0 时 Boss 忽略伤害，且不扣弹
-var _breach_lock_t: float = 0.0
-## 破甲判定。由 Game 注入，返回 true 表示"这一发弹还活着"（同时扣掉一发）。
-## 不注入（dev/boss_check.gd 直接 new 出来的 Boss）时视为没有壳，照常掉血。
-var breach_gate: Callable = Callable()
+## 壳挡刀之后的冷色闪光与它自己的节流计时。单纯做视觉，不扣任何资源：
+## "打早了"不该惩罚玩家，只该告诉他"现在打不进"。
+var _shell_flash_t: float = 0.0
+## 由 Game 按难度注入的硬直窗口加成（秒）。轻松档多一点，标准/硬核为 0。
+## 为什么不做成"额外补给"发到手上：那等于把节奏又变成一个可囤的资源。
+## 加时长只是把同一个窗口放宽，玩家的动作没变，只是容错大一点。
+var vuln_bonus: float = 0.0
 ## 减速剩余时长与强度（法师新星、战士击退后的迟滞）
 var _slow_t: float = 0.0
 var _slow_factor: float = 0.0
@@ -292,10 +316,18 @@ var _boss_phase_index: int = 0
 var _boss_act: int = 0
 ## Boss 循环状态，见 BOSS_STATE_*
 var _boss_state: int = BOSS_STATE_CHASE
-## 当前状态已经持续多久。破甲窗口的倒计时、追击的时限都读它
+## 当前状态已经持续多久。硬直窗口的倒计时、追击的时限都读它
 var _boss_state_t: float = 0.0
-## 本轮连招还剩几招。归零后进入破甲窗口
+## 崩解这一段的长度。第一次断点是完整崩解（1.8 秒），第二次只踉跄一下（0.6 秒）——
+## 两次都给满，等于白送 3.6 秒定身，后期卡组能一次把 66%→0 全吃下去。
+var _boss_state_len: float = 0.0
+## 本轮连招还剩几招。归零后进入硬直窗口
 var _boss_combo: int = 0
+## 已经用掉几次血量断点（0 / 1 / 2）。断点触发顺序固定，用计数而不是比血量，
+## 因为一次高伤可能同时跨过两条断点，按血量判断会把第二次吞掉。
+var _boss_break_used: int = 0
+## 两个断点都过完之后进入狂怒：更快、招更挤。只加节奏，不加新招。
+var _boss_enraged: bool = false
 ## 距离下一招还有多久（招式之间、以及起手抬手的空闲）
 var _boss_gap_t: float = 0.0
 ## 裂地已经落了几处。逐处计数而不是按时间算，
@@ -368,7 +400,7 @@ func configure_boss(p_health: float, p_speed: float, p_name: String, p_kit: int 
 	# 38 而不是 34：34 时它在 125 只小怪里只比精英大一圈，看不出是"这一个"。
 	# 顺带扩大判定体积，长 TTK 的局面能稍微好一点。
 	radius = 38.0
-	touch_damage = 18.0
+	touch_damage = 19.0
 	xp_value = 45
 	boss_name = p_name
 	immovable = true
@@ -420,7 +452,20 @@ func _physics_process(delta: float) -> void:
 
 
 func _current_speed() -> float:
-	return _speed * (1.0 - _slow_factor) if _slow_t > 0.0 else _speed
+	if _slow_t > 0.0:
+		return _speed * (1.0 - _slow_factor)
+	return _speed
+
+
+## 狂怒的速度倍率只作用在"走"上，不作用在冲锋上。
+## 起初是加在 _current_speed() 里的，结果是狂怒的 Boss 一次冲锋能自己冲出 350 像素——
+## 它不是变强了，是把自己甩出了射程，于是狂怒段的输出窗口反而更少
+## （实测第二段 34% 血打了 53 秒，是第一段的 6 倍）。
+## 压迫感应该来自"招更密"，不是"它跑得更远"。
+func _boss_walk_scale() -> float:
+	if kind != Kind.BOSS or not _boss_enraged:
+		return 1.0
+	return BOSS_ENRAGE_SPEED_SCALE
 
 
 ## 朝某个方向走一步。分离力只改方向不改速度：总长封顶 1，被挤住时自然减速，
@@ -538,11 +583,11 @@ func _explode() -> void:
 	queue_free()
 
 
-## Boss：追击 → 连招 → 破甲窗口 → 追击。
+## Boss：追击 → 连招 → 硬直窗口 → 追击，中途两次血量崩解。
 ##
-## 出招期间**定身且无敌**：定身是因为"前摇可读"的前提是它站着，边走边放玩家永远算不准该往哪躲；
-## 无敌是因为输出时机必须是一个明确的窗口，而不是"谁先摸到谁赢"。
-## 破甲窗口是唯一能吃破甲弹的几秒——判定在 take_damage 里，见 is_vulnerable()。
+## 出招期间**定身且免疫**：定身是因为"前摇可读"的前提是它站着，边走边放玩家永远算不准该往哪躲；
+## 免疫是因为输出时机必须是一个明确的窗口，而不是"谁先摸到谁赢"。
+## 硬直窗口（以及崩解）是唯一能吃伤害的几秒——判定在 take_damage 里，见 is_vulnerable()。
 func _tick_boss(delta: float, dir: Vector2, dist: float) -> void:
 	# 出场定身：这一秒里它既不动也不出招。玩家要先确认"它来了"，才谈得上读招。
 	if boss_intro_t > 0.0:
@@ -550,36 +595,65 @@ func _tick_boss(delta: float, dir: Vector2, dist: float) -> void:
 		queue_redraw()
 		return
 
-	if _boss_phase_index == 0 and _health <= max_health * BOSS_PHASE_TWO_RATIO:
-		_boss_phase_index = 1
-		# 轮换序号归零：二阶段的第一招固定是它那张表的头一项，
-		# 这样"潮主二阶段第一波是巨浪"是可预测的，玩家能学会、也能被测试断言。
-		_boss_act = 0
-		# 换阶段把窗口也关掉：一次换阶段不该顺带白送一段输出时间
-		_enter_boss_state(BOSS_STATE_CHASE)
-		boss_phase.emit(1)
+	# 血量断点。放在状态机之前、不受当前状态影响：
+	# 无论玩家是在窗口里把它打穿，还是被反杀，到线就崩解。
+	# 崩解期间不重复触发（否则 1.8 秒里会被判两次），靠 _boss_break_used 计数推进：
+	# 闸门会把血卡在线上，等这一段崩解结束，下一 tick 自然接上下一个断点。
+	if _boss_state != BOSS_STATE_BREAKDOWN and _boss_break_used < 2:
+		var line: float = max_health * (BOSS_BREAK_ONE if _boss_break_used == 0 else BOSS_BREAK_TWO)
+		if _health <= line:
+			_boss_break_used += 1
+			# 第一次断点是完整崩解，第二次只是踉跄（见 BOSS_STAGGER_TIME）：
+			# 两次都给满 1.8 秒，成型卡组能在 3.6 秒定身里把 66% 一次打空，
+			# 台架上第三章 Boss 只活了 13 秒——三段式等于不存在。
+			_boss_state_len = BOSS_BREAKDOWN_TIME if _boss_break_used == 1 else BOSS_STAGGER_TIME
+			if _boss_break_used == 1:
+				# 换表：二阶段的第一招固定是它那张表的头一项，
+				# 这样"潮主二阶段第一波是巨浪"是可预测的，玩家能学会、也能被测试断言。
+				_boss_phase_index = 1
+				_boss_act = 0
+			else:
+				# 第二个断点不再换表（已经二阶段了），换成节奏：更快、招更挤。
+				_boss_enraged = true
+			# 换阶段把窗口也关掉：一次崩解不该顺带白送一段硬直时间
+			# （崩解本身已经是一段可打的时间，两段叠起来就太长）。
+			_enter_boss_state(BOSS_STATE_BREAKDOWN)
+			boss_phase.emit(_boss_break_used)
 
 	_boss_state_t += delta
 	match _boss_state:
+		BOSS_STATE_BREAKDOWN:
+			# 崩解：定身、可打、不放招。它此刻在"散架"，玩家该做的是贴上去倾泻——
+			# 这是整场战斗里唯一一段"它完全不动"的时间，也是三段式最明确的段落分隔符。
+			_touch(dist, touch_damage)
+			queue_redraw()
+			if _boss_state_t >= _boss_state_len:
+				_enter_boss_state(BOSS_STATE_CHASE)
 		BOSS_STATE_VULNERABLE:
 			# 窗口里"跛着走"：以半速朝玩家挪。它必须能挪，否则会出现一个死局——
 			# Boss 出招时定身，玩家为了躲招退到 400 开外，窗口一开它原地不动，
 			# 3 秒根本跑不回来，于是整场战斗变成"谁离得近谁赢"。
 			# 半速的意义是"它会靠近你，但绝不比你快"：想打就得迎上去，想跑也跑得掉。
-			# 贴身仍然会挨接触伤害——破甲不等于没体积，"贴着它打"应该有代价。
-			_move_toward(dir, delta, BOSS_VULN_MOVE_SCALE)
+			# 贴身仍然会挨接触伤害——硬直不等于没体积，"贴着它打"应该有代价。
+			_move_toward(dir, delta, BOSS_VULN_MOVE_SCALE * _boss_walk_scale())
 			_touch(dist, touch_damage)
 			queue_redraw()
-			if _boss_state_t >= BOSS_VULN_TIME:
+			if _boss_state_t >= boss_vuln_time():
 				_enter_boss_state(BOSS_STATE_CHASE)
 		BOSS_STATE_ATTACK:
 			_tick_boss_attack(delta, dir, dist)
 		_:
 			# 追击：能走、能贴身，但壳是完整的
-			_move_toward(dir, delta, _boss_catchup_scale())
+			_move_toward(dir, delta, _boss_catchup_scale() * _boss_walk_scale())
 			_touch(dist, touch_damage)
 			if dist <= BOSS_CHASE_RANGE or _boss_state_t >= BOSS_CHASE_TIME:
 				_enter_boss_state(BOSS_STATE_ATTACK)
+
+
+## 当前硬直窗口的长度（含难度加成）。下限 1.8 秒：
+## 硬核档如果将来要扣时长，也不能把"跑回去"这件事本身变成不可能。
+func boss_vuln_time() -> float:
+	return maxf(1.8, BOSS_VULN_TIME + vuln_bonus)
 
 
 ## 状态切换的唯一入口。集中在这里是因为"切状态要重置哪些字段"最容易漏——
@@ -593,14 +667,26 @@ func _enter_boss_state(state: int) -> void:
 	_boss_strike_n = 0
 	match state:
 		BOSS_STATE_ATTACK:
-			# 一阶段两招、二阶段三招：二阶段的压迫感来自连招长度，不是单纯多放几发
+			# 一阶段 3 招、二阶段 5 招：二阶段的压迫感来自连招长度，不是单纯多放几发
 			_boss_combo = BOSS_COMBO_TWO if _boss_phase_index == 1 else BOSS_COMBO_ONE
-			_boss_gap_t = BOSS_ATTACK_WINDUP
-		BOSS_STATE_VULNERABLE:
+			_boss_gap_t = BOSS_ATTACK_WINDUP * _boss_gap_scale()
+		BOSS_STATE_VULNERABLE, BOSS_STATE_BREAKDOWN:
+			# 崩解也是"能打"的时间，所以对玩家而言它和窗口是同一类状态：
+			# HUD 换色、提示音都该一起响。区分两者只是为了节奏与文案。
+			# 长度在这里落定（崩解有两种长度，硬直长度还带难度加成），
+			# _boss_state_len 是"这一段到哪儿结束"的唯一答案。
+			if state == BOSS_STATE_VULNERABLE:
+				_boss_state_len = boss_vuln_time()
 			vulnerable_changed.emit(true)
 		_:
 			vulnerable_changed.emit(false)
 	queue_redraw()
+
+
+## 招与招之间的空当倍率。狂怒时收 20%：
+## 玩家已经打掉三分之二的血，"多放一招"制造不出压力，只有"来不及呼吸"才行。
+func _boss_gap_scale() -> float:
+	return BOSS_ENRAGE_GAP_SCALE if _boss_enraged else 1.0
 
 
 ## 连招阶段：一招接一招地放，中间留 _boss_gap_t 的空当。
@@ -637,7 +723,7 @@ func _tick_boss_attack(delta: float, dir: Vector2, dist: float) -> void:
 				_boss_move_t = 0.0
 		MOVE_CHARGE_DASH:
 			global_position += _boss_dash_dir * _current_speed() * BOSS_CHARGE_SCALE * delta
-			_touch(dist, 22.0)
+			_touch(dist, 24.0)
 			queue_redraw()
 			if _boss_move_t >= BOSS_CHARGE_DASH:
 				_end_boss_move()
@@ -694,30 +780,38 @@ func _boss_strike_point() -> Vector2:
 ## 壳挡下普通弹时的反馈：冷色闪光 + 节流。
 ## 只做视觉，不扣任何资源——"打早了"不该惩罚玩家，只该告诉他"现在打不进"。
 func _shell_reject() -> void:
-	if _breach_lock_t > 0.0:
+	if _shell_flash_t > 0.0:
 		return
-	_breach_lock_t = 0.35
+	_shell_flash_t = 0.35
 	_flash_shell = true
 	_flash_t = FLASH_TIME
 
 
-## 破甲窗口判定。Game / HUD / 武器都读它，是"能不能伤到它"的唯一答案。
+## 能不能伤到它。Game / HUD / 武器都读它，是"现在该不该打"的唯一答案。
+## 崩解算在内：它此刻定身、散架，正是最该被打的时候。
 func is_vulnerable() -> bool:
-	return kind == Kind.BOSS and _boss_state == BOSS_STATE_VULNERABLE
+	return kind == Kind.BOSS \
+		and (_boss_state == BOSS_STATE_VULNERABLE or _boss_state == BOSS_STATE_BREAKDOWN)
 
 
 ## 血条旁边那行状态字。倒计时精确到 0.1 秒：
-## 玩家要据此判断"够不够跑过去打两发"，写成整数会丢掉最关键的那一下。
+## 玩家要据此判断"够不够跑过去打一轮"，写成整数会丢掉最关键的那一下。
 func boss_state_text() -> String:
 	if boss_intro_t > 0.0:
 		return "登场"
 	match _boss_state:
+		BOSS_STATE_BREAKDOWN:
+			# 两种长度分开报：1.8 秒的是"散架"，0.6 秒的只是"被打断了"。
+			# 玩家要能从这一行字判断"够不够冲上去"，两者差三倍。
+			if _boss_state_len <= BOSS_STAGGER_TIME + 0.01:
+				return "失衡 %.1fs" % maxf(_boss_state_len - _boss_state_t, 0.0)
+			return "崩解 %.1fs" % maxf(_boss_state_len - _boss_state_t, 0.0)
 		BOSS_STATE_VULNERABLE:
-			return "破甲 %.1fs" % maxf(BOSS_VULN_TIME - _boss_state_t, 0.0)
+			return "硬直 %.1fs" % maxf(boss_vuln_time() - _boss_state_t, 0.0)
 		BOSS_STATE_ATTACK:
-			return "攻击中 · 无敌"
+			return "狂怒 · 无敌" if _boss_enraged else "攻击中 · 无敌"
 		_:
-			return "逼近"
+			return "狂怒" if _boss_enraged else "逼近"
 
 
 func _end_boss_move() -> void:
@@ -726,7 +820,7 @@ func _end_boss_move() -> void:
 	_boss_blink_done = false
 	_boss_strike_n = 0
 	# 招式之间留一个空当：玩家要靠它判断"这一招放完了、下一招还没来"
-	_boss_gap_t = BOSS_MOVE_GAP
+	_boss_gap_t = BOSS_MOVE_GAP * _boss_gap_scale()
 	# 必须重画一次：否则招式结束后上一帧的预警环会一直留在屏幕上，
 	# 直到下一次前摇才被覆盖——玩家会以为"这招还在放"。
 	queue_redraw()
@@ -798,34 +892,36 @@ func _boss_shock(shock_radius: float, shock_damage: float) -> void:
 		target.call("take_damage", shock_damage * power_scale)
 
 
-func take_damage(amount: float, bypass_shell: bool = false, ap: bool = false) -> void:
+func take_damage(amount: float, bypass_shell: bool = false) -> void:
 	if _dead:
 		return
-	# Boss 有壳：普通武器/技能的伤害打不进去，只有**穿甲弹**能穿。
+	# Boss 有壳：出招与追击阶段完全免疫，只有硬直窗口/崩解里能吃伤害。
 	# 判定放在这里而不是在每个武器里，是因为伤害入口只有这一条——
 	# 将来加新武器不需要记得"要不要处理 Boss"。
 	#
-	# 旧版是"只在破甲窗口里 + 命中才扣弹"，结果是：窗口外打上去毫无反应，
-	# 玩家捡了一堆弹却不知道该什么时候用，存在感全靠一行状态字。
-	# 现在改成"弹在开火时就已经花掉了"，命中一定有效果：
-	#   窗口内 → 满额，并把窗口往后延一点点（有弹就能一直把窗口续住）
-	#   窗口外 → 半额，但**立刻把 Boss 打进破甲**——花一发弹，主动创造一个输出窗口
-	if kind == Kind.BOSS and not bypass_shell:
-		if not ap:
-			# 普通弹：不扣血。冷色闪光按 0.35 秒节流——轨道武器每秒 60 次贴着打，
-			# 不节流的话 Boss 会被常亮成一片蓝色，反而看不出"没打进去"。
-			_shell_reject()
-			return
-		if is_vulnerable():
-			amount = BREACH_HIT_DAMAGE
-			# _boss_state_t 是"已进入窗口多久"，往回拨等于让窗口更长。
-			# 上限就是 BOSS_VULN_TIME，不会越打越长。
-			_boss_state_t = maxf(_boss_state_t - AP_WINDOW_BONUS, 0.0)
-		else:
-			amount = BREACH_HIT_DAMAGE * AP_OPEN_DAMAGE_RATIO
-			_enter_boss_state(BOSS_STATE_VULNERABLE)
+	# 这里曾经多一层"必须消耗破甲弹"的判定，已删除：
+	# 它让 Boss 战的时长由"捡到几发"决定，而不是由"躲得好不好"决定。
+	# 现在打开壳的代价是读完一轮连招，不再是背包里的一次性资源。
+	if kind == Kind.BOSS and not bypass_shell and not is_vulnerable():
+		_shell_reject()
+		return
 	_flash_shell = false
 	_health -= amount
+	# 断点闸门：伤害最多把血打到下一条断点线，不能一次跨过去。
+	# 没有这一条，后期成型的卡组会在一个窗口里打穿两条血，
+	# 三段式就退化成了"两个过场"——玩家看不到二阶段的招，也感受不到段落。
+	#
+	# 崩解期间同样封底。这里曾经漏了一条"崩解不封底"，理由听起来很顺
+	# （"奖励时间打多少算多少"），实际结果是：一次 1.8 秒崩解能从 66% 直接打到 0，
+	# 台架上第三章 Boss 只活了 13 秒——闸门等于没装。
+	# 血卡在线上，这一段崩解结束、下一 tick 接上第二个断点，段落才真的存在。
+	#
+	# bypass_shell 不受闸门约束：它是"清场/自检"的通道，语义就是"这一下必死"。
+	# 一开始没排除它，结果是王座厅清召唤物和 dev 自检的 1e9 都停在断点线上——
+	# 一个"必杀"打不死人，比没有必杀更容易掩盖 bug。
+	if kind == Kind.BOSS and not bypass_shell and _boss_break_used < 2:
+		var line: float = max_health * (BOSS_BREAK_ONE if _boss_break_used == 0 else BOSS_BREAK_TWO)
+		_health = maxf(_health, line)
 	# 致死那一击也要出火花，所以先发 hit 再判死
 	hit.emit(global_position, _color)
 	if _health <= 0.0:
@@ -862,8 +958,8 @@ func _tick_slow(delta: float) -> void:
 ## 闪白衰减：亮到白是线性回落，比 Tween 少一次对象分配，也不会被后一次受击打断。
 ## 打在壳上是冷色：颜色不该只表示"挨了一下"，还要表示"这一下有没用"。
 func _tick_flash(delta: float) -> void:
-	if _breach_lock_t > 0.0:
-		_breach_lock_t = maxf(_breach_lock_t - delta, 0.0)
+	if _shell_flash_t > 0.0:
+		_shell_flash_t = maxf(_shell_flash_t - delta, 0.0)
 	if _flash_t <= 0.0:
 		return
 	_flash_t = maxf(_flash_t - delta, 0.0)
@@ -939,9 +1035,23 @@ func _draw_boss_marks() -> void:
 		draw_arc(Vector2.ZERO, radius + 9.0, 0.0, TAU, 40, Color(0.95, 0.42, 0.45, 0.42), 2.0, true)
 
 	# 状态环：这是整场 Boss 战唯一需要"一眼看懂"的信息——现在能不能打。
-	# 金色裂纹 = 破甲窗口（倒计时弧逆时针缩短）；冷色闭锁环 = 壳完整。
-	if _boss_state == BOSS_STATE_VULNERABLE:
-		var left: float = clampf(1.0 - _boss_state_t / BOSS_VULN_TIME, 0.0, 1.0)
+	# 金色裂纹 = 硬直窗口 / 崩解（倒计时弧逆时针缩短）；冷色闭锁环 = 壳完整。
+	if _boss_state == BOSS_STATE_BREAKDOWN:
+		# 崩解比普通硬直更"响"：裂纹从 6 条变 10 条、向外炸开一圈。
+		# 玩家不需要读任何字就知道"这一段是白送的输出时间"，而普通窗口只是"能打"。
+		var bt: float = clampf(1.0 - _boss_state_t / maxf(_boss_state_len, 0.01), 0.0, 1.0)
+		var gold_b := Color(1.0, 0.93, 0.58)
+		for i in range(10):
+			var ca: float = TAU * float(i) / 10.0 + 0.2
+			var cu := Vector2(cos(ca), sin(ca))
+			draw_line(cu * radius * 0.35, cu * radius * (1.10 + 0.18 * (1.0 - bt)),
+				Color(gold_b, 0.55 + 0.4 * bt), 3.0)
+		draw_arc(Vector2.ZERO, radius + 16.0, 0.0, TAU, 48, Color(gold_b, 0.9), 4.0, true)
+		# 外扩的冲击环：整场只出现两次，是"段落结束"最强的视觉信号
+		draw_arc(Vector2.ZERO, radius + 22.0 + 90.0 * (1.0 - bt), 0.0, TAU, 48,
+			Color(gold_b, 0.45 * bt), 3.0, true)
+	elif _boss_state == BOSS_STATE_VULNERABLE:
+		var left: float = clampf(1.0 - _boss_state_t / boss_vuln_time(), 0.0, 1.0)
 		var gold := Color(1.0, 0.84, 0.36)
 		for i in range(6):
 			var ca: float = TAU * float(i) / 6.0 + 0.4
@@ -954,9 +1064,10 @@ func _draw_boss_marks() -> void:
 		draw_arc(Vector2.ZERO, radius + 20.0, 0.0, TAU, 44,
 			Color(gold, 0.16 + 0.2 * glow), 2.0, true)
 	elif _boss_state == BOSS_STATE_ATTACK:
-		# 出招：冷色闭锁环，和破甲窗口的金色正好相反。
+		# 出招：冷色闭锁环，和硬直窗口的金色正好相反。
 		# 用冷色而不是红色——红色在这个游戏里已经有"伤害"的意思了。
-		draw_arc(Vector2.ZERO, radius + 13.0, 0.0, TAU, 44, Color(0.62, 0.74, 0.95, 0.34), 2.5, true)
+		var lock_col := Color(0.70, 0.52, 0.95, 0.42) if _boss_enraged else Color(0.62, 0.74, 0.95, 0.34)
+		draw_arc(Vector2.ZERO, radius + 13.0, 0.0, TAU, 44, lock_col, 2.5, true)
 
 	# 出场定身：一圈向外散的环，说明"它刚到、还没开始打"
 	if boss_intro_t > 0.0:

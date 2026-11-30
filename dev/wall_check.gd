@@ -150,11 +150,7 @@ func _run() -> void:
 	var gem_wall: Variant = _random_wall(maze, rng)
 	if gem_wall != null:
 		game._spawn_gem(gem_wall as Vector2, 1)
-		game._spawn_breach(gem_wall as Vector2)
 		await process_frame
 		var gem_ok: bool = not game._gems.is_empty() \
 			and maze.has_floor_at(game._gems[game._gems.size() - 1].global_position)
-		var item_ok: bool = not game._items.is_empty() \
-			and maze.has_floor_at(game._items[game._items.size() - 1].global_position)
 		_check("墙心掉落的宝石被夹到可走格", gem_ok)
-		_check("墙心掉落的破甲弹被夹到可走格", item_ok)

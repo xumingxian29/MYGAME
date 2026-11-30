@@ -15,7 +15,7 @@ extends SceneTree
 ## 这里喂固定方向的假目标，招式节奏就是确定的。
 
 const DT: float = 1.0 / 60.0
-## 一轮是"连招（2~3 招）+ 破甲窗口（3.8s）+ 追击（≤2.4s）"，
+## 一轮是"连招（3~5 招）+ 硬直窗口（2.6s）+ 追击（≤2.4s）"，
 ## 8 招要 3~4 轮，最长的一轮（二阶段、招里有巨浪和裂地）约 11 秒——
 ## 留一倍余量取 60 秒。按旧的"3 秒一招"算只会得到 24 秒，连一半都跑不完。
 const KIT_FRAMES: int = 3600
@@ -265,6 +265,11 @@ func _process(_delta: float) -> bool:
 ## 逐章验证：血条风格名、出场横幅、追踪弹生成、击杀掉落
 func _test_game_stage(idx: int) -> void:
 	var stage: Dictionary = Stage.at(idx)
+	# 顺序很重要：先关掉选门标记，再改章号。
+	# 上一轮击杀后 _awaiting_portal 一直是 true（这样 Game 不会补刷 Boss）；
+	# 如果先关它再改章号，中间那次 Game._process 会用**旧的**章号补生成一只，
+	# 于是"第 2 章"读到的还是潮主——这个坑实测踩过一次。
+	_game._awaiting_portal = false
 	_game._stage_index = idx
 	_game._stage_time = float(stage["length"])
 	_game._check_boss()
@@ -299,11 +304,20 @@ func _test_game_stage(idx: int) -> void:
 	# 击杀：掉 8 颗宝石，且章节推进
 	var gems_before: int = _game._gems.size()
 	# bypass_shell=true：这里验的是"打死之后掉什么、章怎么推进"，
-	# 不是破甲机制本身（那部分在 dev/breach_check.gd）。Boss 现在有壳，
+	# 不是壳的判定（那部分在 dev/boss_flow_check.gd）。Boss 有壳，
 	# 不带第二个参数的话这一击会被判免疫，整个自检卡在这里。
 	boss.take_damage(1e9, true)
-	_check("击杀后进入下一章", _game._stage_index == idx + 1,
-		"章节序号 %d，期望 %d" % [_game._stage_index, idx + 1])
+	# Boss 死后不是"章节自动 +1"，而是开四扇门等玩家选。
+	# 这条断言验的是那个转场成立；章节推进本身由 portal_check 覆盖。
+	_check("击杀后进入选门态", _game._awaiting_portal and _game._portals.size() == 4,
+		"awaiting=%s 门=%d" % [str(_game._awaiting_portal), _game._portals.size()])
+	# 这一段自检不测选门：把门收掉，但**保留** _awaiting_portal。
+	# 立刻关掉的话，Game 会在同一帧用旧章号补刷一只 Boss（见本函数开头）。
+	# 下一轮开头会把它关掉。
+	for p in _game._portals:
+		if is_instance_valid(p):
+			p.queue_free()
+	_game._portals.clear()
 	_check("Boss 掉落 8 颗宝石", _game._gems.size() - gems_before == EXPECT_BOSS_GEMS,
 		"新增 %d 颗" % (_game._gems.size() - gems_before))
 	_check("Boss 战结束清空血条", not _game.hud._boss_panel.visible, "血条仍然显示")

@@ -97,13 +97,13 @@ func _run() -> void:
 	var cases: Array = [
 		[{"card": 10}, "", "dawn"],
 		[{"card2": 10}, "", "throne"],
-		[{"breach": 10}, "", "ash"],
+		[{"heal": 10}, "", "ash"],
 		[{"gold": 10}, "", "gold"],
-		[{"card": 3, "card2": 3, "breach": 2, "gold": 2}, "", "mixed"],
-		[{"card": 4, "card2": 4, "breach": 1, "gold": 1}, "card2", "throne"],
-		[{"card": 4, "card2": 4, "breach": 1, "gold": 1}, "card", "dawn"],
+		[{"card": 3, "card2": 3, "heal": 2, "gold": 2}, "", "mixed"],
+		[{"card": 4, "card2": 4, "heal": 1, "gold": 1}, "card2", "throne"],
+		[{"card": 4, "card2": 4, "heal": 1, "gold": 1}, "card", "dawn"],
 		[{"card2": 5, "gold": 3, "card": 2}, "", "throne"],
-		[{"breach": 4, "gold": 3, "card": 3}, "gold", "ash"],
+		[{"heal": 4, "gold": 3, "card": 3}, "gold", "ash"],
 		[{}, "", "dawn"],
 	]
 	var resolve_ok: bool = true

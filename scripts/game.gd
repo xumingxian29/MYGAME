@@ -76,7 +76,7 @@ const WAVE_GROWTH_SECONDS: float = 36.0
 const WAVE_CAP: int = 7
 ## 新章前 Stage.INTRO_TIME 秒的刷怪密度，从 0.5 线性回到 1.0。
 ## INTRO_TIME 以前只管"出什么"（前 15 秒只出小兵），不管"出多少"：
-## 实测早死的 6 局，掉血全发生在新章开头 30 秒——Boss 战刚打完、技能和破甲弹都空着，
+## 实测早死的 6 局，掉血全发生在新章开头 30 秒——Boss 战刚打完、技能全空着，
 ## 密度却已经按 elapsed 拉满（晚期一波 10 只以上）。这一条补的就是那个缺口。
 const STAGE_INTRO_SPAWN_MIN: float = 0.5
 ## 场上同时存在的敌人上限 = BUDGET_BASE + 本章秒数 / BUDGET_STEP，再封顶 BUDGET_CAP。
@@ -151,15 +151,15 @@ const THREAT_RAMP_STAGES: float = 5.0
 const THREAT_SPEED_BONUS: float = 28.0
 const THREAT_SPITTER_BONUS: float = 0.20
 const THREAT_SPECIAL_CAP: float = 0.70
-## 精英是**收益**不是惩罚：xp_value 6（普通 2）、血量只 ×2.4，而且 tier > 0 击杀还额外补
-## 一枚破甲弹。实测把它从 45/0.12 提到 30/0.15，10 局中位反而 280.6 → 310.1、通关 4/10 → 5/10。
+## 精英是**收益**不是惩罚：xp_value 6（普通 2）、血量只 ×2.4，击杀给的经验是普通怪的三倍。
+## 实测把它从 45/0.12 提到 30/0.15，10 局中位反而 280.6 → 310.1、通关 4/10 → 5/10。
 ## 想靠精英加难度只能动血量倍率（Enemy.configure 里的 2.4）或接触伤害，别动出现时间/概率。
 const ELITE_START_TIME: float = 45.0
 const ELITE_CHANCE: float = 0.12
 
 ## 难度倍率只作用于普通怪（含精英）与它们的伤害，不作用于 Boss：
-## Boss 血量 = 破甲弹发数 × 固定 40，随难度乘会直接破坏"捡几发打几下"的配平，
-## Boss 的成长走 Stage 表自己的 hp_scale / breach_shots 曲线。
+## Boss 血量走 Stage 表自己的 boss_hp / hp_scale 曲线，随难度乘会直接破坏
+## "一轮连招换一个窗口"的节奏配平（窗口数变了，打法就变了，不只是变难）。
 ##
 ## 倍率由两部分相乘：**这一幕的基准**（Stage.POWER，只跟走到第几幕有关）
 ## × **上一扇门的偏移**（Portal.BIAS，0.95~1.15，只影响下一幕，不累积）。
@@ -169,13 +169,18 @@ const ELITE_CHANCE: float = 0.12
 ## 更糟的是"跑不掉"不是难度，是判死刑。所以速度只吃加成的前几档，停在 1.5×。
 const FLOOR_SPEED_CAP: float = 1.5
 
-## 商人三件货。价格整体 ×10：原来的 160 金在"一张图 540 金"的尺度下，
+## 商人两件货。价格整体 ×10：原来的 160 金在"一张图 540 金"的尺度下，
 ## 半张图的收入就能拿一瓶药，商人退化成了自动售货机。
 ## 现在 1600 金 ≈ 一整张图的收入，买药变成"这趟还要不要继续"的决定。
-## 破甲弹仍然最便宜：它是 Boss 战的入场券，不该让玩家因为穷而卡关。
+## 只留两件货：药和卡。破甲弹删掉之后，商人不再卖"打 Boss 的入场券"——
+## 那本来就不该是一个能买到的门槛。
 const SHOP_HEAL_PRICE: int = 1600
-const SHOP_BREACH_PRICE: int = 600
 const SHOP_CARD_PRICE: int = 1200
+
+## 传送门里的"血门"回多少。25% 是刻意低于商人那瓶 30%：
+## 门是顺手补一口，真要救命还是得花钱。两者不能反过来，
+## 否则"逼你去买药"这条设计一夜之间就失效了。
+const PORTAL_HEAL_RATIO: float = 0.25
 
 ## 价格随"第几张图"上涨，不随"活了多久"——玩家能理解"越深越贵"，
 ## 理解不了"同一瓶药过两分钟就涨价"。
@@ -189,12 +194,6 @@ const SHOP_PRICE_STEP: float = 0.45
 ## 这一条是配合脱战回血削弱（0.6%/秒 → 0.35%/秒）给的补偿：白送的那份减半，
 ## 花钱的那份必须真的能救命，否则玩家只剩"等死"和"硬扛"两个选项。
 const SHOP_HEAL_RATIO: float = 0.30
-
-## Boss 战期间破甲弹掉落的加速倍率（乘在 breach_every 上）。
-## 不加这一条会出人命：Boss 站着不动等你打，玩家手上没弹又等不到掉落，
-## 只能干看着血条——那不是难度，是卡关。0.6 让 Boss 战里的掉率明显高于平时，
-## 但还没高到"站桩捡弹就能磨死它"——弹要边躲边捡。
-const BREACH_BOSS_FIGHT_SCALE: float = 0.6
 
 ## 特殊敌人的构成改由 Stage 提供（每章一张权重表），这里只保留共用参数。
 ## 权重按时间分批放开的历史原因还记得：开局 30 秒内只有普通敌人，先让玩家熟悉基本循环。
@@ -311,16 +310,9 @@ var _stat_raw: Dictionary = {}
 ## 本局的下一个敌人序号。每局归零，保证同一局内"序号 → 生成顺序"完全可复现。
 var _next_serial: int = 0
 var _gems: Array[XpGem] = []
-## 地上还没被捡走的破甲弹
-var _items: Array[ItemModule] = []
-## 手上还有几发破甲弹。**每次攻击花一发**（开火/挥砍/投掷各算一次），
-## 所以它既是"Boss 输出预算"，也是"清场时要不要加码"的选择。
-var _breach: int = 0
 ## 本局金币。跨图保留、跨局归零：它是"这一局的经营成果"，
 ## 换图清零等于逼玩家每张图都攒到刚好花完，那不叫经营，叫算术题。
 var _gold: int = 0
-## 距离下一次掉落攒了多久。平时攒着、等击杀时一起兑现，Boss 战里直接按时间掉
-var _breach_timer: float = 0.0
 ## 当前在场的 Boss（null 表示没有 Boss 战）。HUD 血条与危险底噪都读它
 var _boss: Enemy = null
 var _boss_kills: int = 0
@@ -365,17 +357,13 @@ var _map_index: int = 0
 ## 三处必须永远是同一个数，否则玩家会在第 9 幕看到一个空屏。
 const PORTAL_LIMIT: int = 10
 ## 王座厅的守门人数量与出场节奏。
-## 12 + 2×i 发：五位分别是 12/14/16/18/20 发，合计 80 发。
-## 这个数不是拍的：一次破甲窗口 3.0 秒、按 0.25 秒的锁定间隔最多吃 4 发，
-## 12 发等于"必须走完三个窗口"，而窗口之间玩家要躲招、捡弹——
-## 五位连着打，节奏才刚好是"一场长战"而不是五场小战。
-## （旧注释写的是 16+8i / 合计 160 发，常量早就改了而注释没跟上；
-##   照着旧注释调数值会打出两倍的时长。改常量时请连这一行一起改。）
-const GAUNTLET_BASE_SHOTS: int = 12
-const GAUNTLET_SHOT_STEP: int = 2
-## 王座厅的破甲弹掉率（秒/枚）。比平时快：五位连着打，中间没有普通怪给玩家
-## "用击杀换弹"的机会，掉率必须直接喂到手上，否则第四位就只能看着它放招。
-const GAUNTLET_BREACH_EVERY: float = 1.5
+## 560 + 90×i：五位分别是 560/650/740/830/920，合计 3700。
+## 每位约等于"3 个窗口 + 1 次崩解"，也就是 20~26 秒——
+## 五位连着打正好是"一场长战"（约两分钟），而不是五场小战。
+## 旧版按"发数"算（12+2i 发 × 40 伤害），换成血量后数字变了但时长不变；
+## 改这个常量时请连注释一起改，否则下一个人会照旧数算出两倍的时长。
+const GAUNTLET_BASE_HP: float = 560.0
+const GAUNTLET_HP_STEP: float = 90.0
 ## 两位守门人之间的间隔。太短的话前一位的弹幕还没散，下一位就贴脸进场了。
 const GAUNTLET_GAP: float = 2.4
 
@@ -400,7 +388,7 @@ var _pending_portal: Portal = null
 ## 而不是"再换一张图"。之所以单独计数而不是用 _map_index：
 ## 王座厅也是一张图，但它不是"又过了一道门"。
 var _portal_count: int = 0
-## 十次选门的记账：{"card": n, "card2": n, "breach": n, "gold": n}。
+## 十次选门的记账：{"card": n, "card2": n, "heal": n, "gold": n}。
 ## 键用短名而不是 Portal.Reward 的枚举值——这份账要交给 Story 判结局，
 ## 而 Story 是纯数据表，不该认识玩法层的枚举。
 ## 名字叫 trail 不叫 choices：_choices 已经是升级三选一的卡片列表，
@@ -826,15 +814,11 @@ func _begin_run() -> void:
 	_clear_world()
 	_enemies.clear()
 	_gems.clear()
-	_items.clear()
 	_next_serial = 0
-	_breach = 0
-	_breach_timer = 0.0
 	_gold = 0
 	_pending_portal = null
 	_cap_timer = 0.0
 	if hud != null:
-		hud.set_breach(0)
 		hud.set_gold(0)
 
 	_elapsed = 0.0
@@ -931,7 +915,6 @@ func _restore_chapter_snapshot() -> void:
 	_xp_need = maxi(1, int(snap.get("xp_need", 6)))
 	_next_card_level = maxi(FIRST_CARD_LEVEL, int(snap.get("next_card_level", FIRST_CARD_LEVEL)))
 	_gold = maxi(0, int(snap.get("gold", 0)))
-	_breach = maxi(0, int(snap.get("breach", 0)))
 	_kills = maxi(0, int(snap.get("kills", 0)))
 	_elite_kills = maxi(0, int(snap.get("elite_kills", 0)))
 	_boss_kills = maxi(0, int(snap.get("boss_kills", 0)))
@@ -966,7 +949,6 @@ func _restore_chapter_snapshot() -> void:
 	_last_choice = str(progress["last_choice"])
 	if hud != null:
 		hud.set_gold(_gold)
-		hud.set_breach(_breach)
 
 
 ## 章末快照。存的是"下一章开局时该是什么样"，不是可恢复的完整现场。
@@ -981,7 +963,6 @@ func _capture_chapter_snapshot() -> Dictionary:
 		"xp_need": _xp_need,
 		"next_card_level": _next_card_level,
 		"gold": _gold,
-		"breach": _breach,
 		"kills": _kills,
 		"elite_kills": _elite_kills,
 		"boss_kills": _boss_kills,
@@ -1109,10 +1090,6 @@ func _spawn_player() -> void:
 	player.mana_changed.connect(hud.set_mana)
 	player.died.connect(_on_player_died)
 	player.audio = audio
-	# 破甲弹的库存真身在本类；武器拿到的是"还剩几发 / 花掉一发"两个回调。
-	# 换武器、换职业都不需要重新接线——回调永远指向这一个计数器。
-	player.breach_count = func() -> int: return _breach
-	player.breach_take = _consume_breach
 	player.mana_changed.connect(_on_mana_changed)
 	# 自动攻击的音效只给"低频动作"：近战 1.6 次/秒、回旋镖 1 次/秒左右。
 	# 子弹是 5 发/秒，逐发配音会变成一段单调的噪声墙，所以射手不配发射音——
@@ -1175,13 +1152,12 @@ func _physics_process(delta: float) -> void:
 	_grid_rebuild()
 	_apply_separation()
 	_cull_far_gems()
-	_tick_breach(delta)
 	_sync_minimap()
 	# 触屏交互钮只在靠近商人时亮。只读一个 bool，没亮也不吃点击。
 	if touch != null:
 		touch.set_interact_hint(is_instance_valid(_merchant) and _merchant.is_prompt_visible())
 	# Boss 血条每帧推：走 HUD 的 10Hz 节流会明显看出条是"一跳一跳"掉下去的。
-	# 状态字（攻击中 / 破甲 2.4s）也一起每帧推——窗口只开 3.8 秒，
+	# 状态字（攻击中 / 硬直 1.7s / 崩解）也一起每帧推——窗口只开 2.6 秒，
 	# 晚 0.1 秒显示就等于少打一下；HUD 内部对"没变化"的情况是零开销的。
 	if _boss != null and is_instance_valid(_boss):
 		hud.set_boss_health(_boss.health_ratio())
@@ -1215,10 +1191,10 @@ func _spawn_wave() -> void:
 	# Boss 刚死的几秒内不刷怪：玩家要捡一地宝石、喝一口血，这时再冒怪等于把奖励吃掉
 	if _boss_grace > 0.0:
 		return
-	# Boss 在场期间**完全停刷**。Boss 战的设计是"读招 + 抓破甲窗口"，
+	# Boss 在场期间**完全停刷**。Boss 战的设计是"读招 + 抓硬直窗口"，
 	# 场上再叠一层小怪，玩家就只能在两头之间来回，哪边都做不好——
 	# 实测那 7 局的死法全是这样堆出来的。
-	# 停刷不会饿死破甲弹：_tick_breach 是独立计时，Boss 在场时直接把弹掉在玩家周围 180 处。
+	# 破甲弹删掉之后这条更纯粹：Boss 战里唯一的变数是"你躲得怎么样"。
 	if _boss != null and is_instance_valid(_boss):
 		return
 	# 王座厅"只刷新 Boss"：这一段的压力全部来自守门人的招式。
@@ -1370,6 +1346,12 @@ func _push_out_of_view(enemy: Enemy) -> void:
 		if _in_view(spot):
 			var far: Vector2 = maze.random_spawn_point(player.global_position,
 				_view_radius() * 1.4, _view_radius() * 2.2)
+			# 带宽越窄越容易挑不到（40 次随机全落在墙上），而 random_spawn_point
+			# 挑不到时会退回地图起点——玩家刚开局就站在起点，于是"退路"等于
+			# 退回自己脚下，这一只推不出去，上限就卡在 41。
+			# 所以放宽上限重挑一次：只保留"离得够远"这个必须成立的约束。
+			if _in_view(far):
+				far = maze.random_spawn_point(player.global_position, _view_radius() * 1.4, 1e6)
 			if _in_view(far):
 				return
 			spot = far
@@ -1514,12 +1496,12 @@ func _check_boss() -> void:
 
 func _spawn_boss() -> void:
 	var stage: Dictionary = Stage.at(_stage_index)
-	# Boss 的生命不再是"随时间的血量公式 × 倍率"，而是 **发数 × 单发固定伤害**。
-	# 旧公式让它和小怪一起随 elapsed 膨胀，而玩家武器也在膨胀，两边互相抵消——
+	# Boss 的生命来自 Stage 表，而不是"随 elapsed 膨胀的血量公式"。
+	# 后者会让 Boss 和小怪一起被时间放大，玩家武器也在放大，两边互相抵消，
 	# 结果就是后期站着对拼、谁也不觉得危险（实测 4:44 已经 3585 杀、12 万分）。
-	# 改成"发数"之后，Boss 的血条等价于一张弹匣清单：
-	# 打得动打不动只取决于捡了几发，和卡片强度彻底解耦。
-	var shots: int = int(stage.get("breach_shots", 12))
+	# 表里的 boss_hp 是按"一轮连招换一个窗口"的节奏算出来的：约等于玩家
+	# 10~12 秒的满额输出，折成 4~6 轮。觉得太软先改窗口，再改这个数。
+	var hp: float = float(stage.get("boss_hp", 800.0)) * _boss_hp_scale()
 	var boss_name: String = str(stage["boss"])
 	# 横幅只有一行，剧情台词和机制提示都得说，所以用"·"隔开。
 	# 机制提示不能删：不知道"它抬手浪就到了"的玩家会白挨一轮。
@@ -1529,10 +1511,44 @@ func _spawn_boss() -> void:
 		beat = "%s　·　%s" % [beat, hint]
 	elif beat.is_empty():
 		beat = hint
-	_create_boss(boss_name, Enemy.BREACH_HIT_DAMAGE * float(shots), "", beat)
+	_create_boss(boss_name, hp, "", beat)
 
 
-## 王座厅的守门人。血量按名次涨（12/14/16/18/20 发，合计 80 发）。
+## Boss 血量按"玩家当前的理论 DPS"缩放。
+##
+## 为什么非做不可：固定血量在实测里表现是 420 血 11 秒打完、800 血 68 秒打完——
+## 差距不是血量造成的，是那一局的卡组强度（14 张卡 vs 19 张卡）。
+## Boss 的时长因此完全由"你运气多好"决定，玩家做什么都不影响。
+## 这是壳删掉之后暴露出来的老问题：旧版用"固定 40 伤害/发"把 DPS 从公式里抹掉了，
+## 现在伤害是连续的，就必须把 DPS 放回公式。
+##
+## 60 是基准：三件武器的理论输出加起来约 60/秒时系数为 1。
+## 0.85~1.15 只是"微调"，不承担配平：
+## 实测过 1.5 和 2.6 两档，结果都失控（同职业不同卡组差 5 倍，缩放估不准实际命中率）。
+## 真正的时长由"每段几个可打期"决定，血量只负责让血条看着合理。
+## 夹得太窄反而诚实：玩家变强，Boss 战就该更快，而不是血条跟着涨。
+## 下限 0.75 是保护线：再弱的人也不该看到一条打不动的血条。
+func _boss_hp_scale() -> float:
+	if not is_instance_valid(player):
+		return 1.0
+	var dps: float = 0.0
+	var bullet: BulletWeapon = player.bullet_weapon
+	if bullet != null and bullet.enabled:
+		dps += bullet.damage * float(bullet.projectiles_per_shot) / maxf(bullet.interval, 0.05)
+	var melee: MeleeWeapon = player.melee_weapon
+	if melee != null and melee.enabled:
+		dps += melee.damage / maxf(melee.interval, 0.05)
+	var boomerang: BoomerangWeapon = player.boomerang_weapon
+	if boomerang != null and boomerang.count > 0:
+		dps += boomerang.damage * float(boomerang.count) / maxf(boomerang.cooldown, 0.05)
+	# 环绕飞刃不按冷却算（它一直贴着脸转），用刀数乘一个保守系数：
+	# 它的实际命中率取决于玩家站得多近，理论 DPS 没有意义。
+	if player.orbit_weapon != null and player.orbit_weapon.blades > 0:
+		dps += 8.0 * float(player.orbit_weapon.blades)
+	return clampf(dps / 60.0, 0.85, 1.15)
+
+
+## 王座厅的守门人。血量按名次涨（560/650/740/830/920，合计 3700）。
 ## 名字与台词来自 Story.GAUNTLET：前三位是前面见过的守门人，
 ## 第四位是王子自己的影子，第五位是城堡本身——"越打越像自己"。
 func _spawn_gauntlet_boss() -> void:
@@ -1540,13 +1556,12 @@ func _spawn_gauntlet_boss() -> void:
 		return
 	var info: Dictionary = Story.gauntlet(_gauntlet_index)
 	var boss_name: String = str(info["name"])
-	var shots: int = GAUNTLET_BASE_SHOTS + GAUNTLET_SHOT_STEP * _gauntlet_index
+	var hp: float = (GAUNTLET_BASE_HP + GAUNTLET_HP_STEP * float(_gauntlet_index)) * _boss_hp_scale()
 	var beat: String = str(info["line"])
 	var hint: String = Stage.boss_hint(boss_name)
 	if not hint.is_empty():
 		beat = "%s　·　%s" % [beat, hint]
-	_create_boss(boss_name, Enemy.BREACH_HIT_DAMAGE * float(shots),
-		"%d/%d" % [_gauntlet_index + 1, _gauntlet_total], beat)
+	_create_boss(boss_name, hp, "%d/%d" % [_gauntlet_index + 1, _gauntlet_total], beat)
 	# 名次在这里推进，而不是在死亡结算里：死亡结算只管"还剩几位"，
 	# 两处都改的话，某次异常死亡会让名次跳号。
 	_gauntlet_index += 1
@@ -1556,15 +1571,11 @@ func _spawn_gauntlet_boss() -> void:
 ## 普通关底和王座厅只在这四样上不同，其余（信号接线、入场保护、停刷、压场）
 ## 必须一模一样。分开写两份的话，迟早出现"王座厅的 Boss 不播受击音"这种漏。
 func _create_boss(boss_name: String, hp: float, rank: String, beat: String) -> void:
-	# 轻松档：每场 Boss 战（含王座厅每位守门人）开场补 2 发。
+	# 轻松档：每场 Boss 战的硬直窗口 +0.4 秒。这是"补弹"的替代品——
+	# 补弹是把节奏变成可囤的资源，加时长只是把同一个窗口放宽，动作没变。
 	# 放在 _create_boss 而不是 _spawn_boss：王座厅走的是 _spawn_gauntlet_boss，
-	# 分开写两份就会出现"轻松档普通 Boss 补弹、守门人不补"这种漏。
+	# 分开写两份就会出现"轻松档普通 Boss 有加成、守门人没有"这种漏。
 	# 标准/硬核为 0，恒等。
-	var gift: int = Difficulty.breach_gift(difficulty)
-	if gift > 0:
-		_breach += gift
-		if hud != null:
-			hud.set_breach(_breach)
 	var speed: float = (randf_range(ENEMY_SPEED_MIN, ENEMY_SPEED_MAX) \
 		+ minf(_stage_time * ENEMY_SPEED_GROWTH, ENEMY_SPEED_CAP) + THREAT_SPEED_BONUS * _threat()) * BOSS_SPEED_SCALE
 	# 招式风格跟着名字走，不跟着章号：王座厅会把三只老面孔再放一遍，
@@ -1574,6 +1585,7 @@ func _create_boss(boss_name: String, hp: float, rank: String, beat: String) -> v
 	boss.spawn_serial = _next_serial
 	_next_serial += 1
 	boss.configure_boss(hp, speed, boss_name, kit)
+	boss.vuln_bonus = Difficulty.window_bonus(difficulty)
 	boss.target = player
 	# 出场定身：Boss 从视野外走进来的那 1.1 秒不出招，
 	# 玩家需要用这一秒确认"它来了、它叫什么、血条在哪"。
@@ -1586,7 +1598,7 @@ func _create_boss(boss_name: String, hp: float, rank: String, beat: String) -> v
 	boss.boss_blink.connect(_on_boss_blink)
 	boss.boss_homing.connect(_on_boss_homing)
 	boss.boss_strike.connect(_on_boss_strike)
-	# 破甲窗口的开/关必须"看得见听得见"：玩家在满屏弹幕里很难只靠血条换色发现
+	# 硬直窗口的开/关必须"看得见听得见"：玩家在满屏弹幕里很难只靠血条换色发现
 	# "现在能打了"，所以这里再加一道火花 + 一记提示音。
 	boss.vulnerable_changed.connect(_on_boss_vulnerable)
 	boss.maze = maze
@@ -1604,9 +1616,9 @@ func _create_boss(boss_name: String, hp: float, rank: String, beat: String) -> v
 	if tutorial != null:
 		# 横幅已经说了"它是谁、它怎么打"，这里只补横幅没说、但必须知道的机制：
 		# 壳 + 窗口。不知道"打不动"的玩家会以为游戏卡了；
-		# 不知道"只有窗口能打"的玩家会一直贴着它开枪，然后以为弹是坏的。
-		tutorial.notify("boss", "它有壳：普通攻击打不进 · 穿甲弹随时能打，还能把它打穿",
-			"", 3.8)
+		# 不知道"躲完连招才能打"的玩家会一直贴着它开枪，然后以为武器是坏的。
+		tutorial.notify("boss", "它有壳：出招时打不进 · 躲完一轮连招（金色裂纹）才是输出时间",
+			"", 4.2)
 	var prefix: String = "关底 · " if rank.is_empty() else "守门人 · "
 	hud.show_banner(prefix + boss_name, beat, Story.tint(_map_index), false)
 	# 立刻刷一次 HUD：章节条要当场变成"关底"，
@@ -1714,7 +1726,13 @@ func _on_boss_barrage(at: Vector2, count: int) -> void:
 func _on_boss_phase(phase: int) -> void:
 	hud.set_boss_phase(phase)
 	if is_instance_valid(player):
-		player.add_trauma(0.4)
+		# 第二次崩解（狂怒）震得更重一点：玩家要靠这一下知道"最后一段开始了"
+		player.add_trauma(0.65 if phase >= 2 else 0.4)
+	# 崩解顺手清场。不清的话，崩解的 1.8 秒会变成"被一圈召唤物围着、
+	# 根本摸不到 Boss"——那是惩罚玩家打到了断点，正好和设计相反。
+	# 清场给的经验照算（走正常死亡路径），所以这一次崩解同时也是个奖励窗口。
+	if is_instance_valid(_boss):
+		_detonate_minions()
 
 
 ## 蚀影瞬移：原地和落点各炸一团紫色火花。
@@ -1911,17 +1929,14 @@ func _on_victory() -> void:
 
 
 ## 进王座厅：换图、锁定"只放守门人"的模式。
-## 破甲弹先补 4 发：五位守门人合计要 80 发，掉率再快也需要时间，
-## 而从上一场带过来的余弹很可能已经见底——空手进王座厅等于直接判死。
+## 这一段不再补任何资源。破甲弹删掉之后，唯一能带进来的东西是血量和卡组——
+## 五位连战是一次"你这一局攒下的东西够不够"的考试，临时补给会把答案改掉。
 func _enter_final_hall() -> void:
 	_gauntlet_total = Story.gauntlet_count()
 	_gauntlet_left = _gauntlet_total
 	_gauntlet_index = 0
 	_gauntlet_delay = BANNER_READ_TIME + 0.8
 	_rebuild_map()
-	_breach += 4
-	if hud != null:
-		hud.set_breach(_breach)
 
 
 ## "第 4/10 幕 · 镜厅"。确认面板与暂停面板都用它，
@@ -1956,7 +1971,7 @@ func _open_portals(at: Vector2) -> void:
 		center = maze.nearest_floor_point(at)
 	var rewards: Array[int] = [
 		Portal.Reward.CARD, Portal.Reward.CARD2,
-		Portal.Reward.BREACH, Portal.Reward.GOLD,
+		Portal.Reward.HEAL, Portal.Reward.GOLD,
 	]
 	var slots: Array[Vector2] = []
 	var dir: int = 0
@@ -2125,10 +2140,6 @@ func _shop_stock_reset() -> void:
 		"desc": _shop_heal_text(), "price": _shop_price(SHOP_HEAL_PRICE), "bought": false,
 	})
 	_shop_stock.append({
-		"id": "breach", "name": "破甲弹 ×3",
-		"desc": "装填到武器上，普通攻击自动变成穿甲弹", "price": _shop_price(SHOP_BREACH_PRICE), "bought": false,
-	})
-	_shop_stock.append({
 		"id": "card", "name": "战术手册",
 		"desc": "立刻拿到一张升级卡", "price": _shop_price(SHOP_CARD_PRICE), "bought": false,
 	})
@@ -2201,10 +2212,6 @@ func _on_shop_buy(index: int) -> void:
 		"heal":
 			if is_instance_valid(player):
 				player.heal(_shop_heal_amount())
-		"breach":
-			_breach += 3
-			if hud != null:
-				hud.set_breach(_breach)
 		"card":
 			_pending_cards += 1
 	if hud != null:
@@ -2239,11 +2246,10 @@ func _grant_portal_reward(reward: int) -> void:
 	if not is_instance_valid(player):
 		return
 	match reward:
-		Portal.Reward.BREACH:
-			# 直接进账而不是掉在地上：换图会清空 _items，掉地上的会当场消失
-			_breach += 3
-			if hud != null:
-				hud.set_breach(_breach)
+		Portal.Reward.HEAL:
+			# 25% 而不是药的 30%：门是"顺手补一口"，贵的那份仍然该由商人来做。
+			# 也不做成一瓶药掉在地上——换图会清场，掉地上的东西会当场消失。
+			player.heal(player.max_health * PORTAL_HEAL_RATIO)
 		Portal.Reward.GOLD:
 			_add_gold(90)
 		Portal.Reward.CARD2:
@@ -2269,8 +2275,8 @@ func _choice_key(reward: int) -> String:
 			return "card"
 		Portal.Reward.CARD2:
 			return "card2"
-		Portal.Reward.BREACH:
-			return "breach"
+		Portal.Reward.HEAL:
+			return "heal"
 		Portal.Reward.GOLD:
 			return "gold"
 	return ""
@@ -2288,10 +2294,6 @@ func _rebuild_map() -> void:
 		if is_instance_valid(g):
 			g.queue_free()
 	_gems.clear()
-	for item in _items:
-		if is_instance_valid(item):
-			item.queue_free()
-	_items.clear()
 	# 商人不在上面几张表里，必须点名清：不清的话上一张图的柜台会跟着
 	# 新迷宫的坐标系统留在原地，玩家下一局会在墙里看见一个商人
 	if is_instance_valid(_merchant):
@@ -2440,7 +2442,7 @@ func _spawn_offset(angle: float) -> Vector2:
 
 
 ## 把任何落点收进迷宫的可走格。去毒圈后不再有"安全区外沿"，
-## 敌人 / Boss / 宝石 / 破甲弹四类落点都从这里过一遍：
+## 敌人 / Boss / 宝石三类落点都从这里过一遍：
 ## 已经在可走格就原样返回，落在墙里就吸到最近的可走格中心——
 ## 吸到近处而不是随机远处，是为了宝石不会因为掉在墙边就飞到地图另一头。
 func _clamp_into_walkable(at: Vector2) -> Vector2:
@@ -2593,17 +2595,6 @@ func _on_enemy_died(enemy: Enemy, xp: int) -> void:
 		_boss_gem_burst(enemy.global_position, _gem_value(xp))
 	else:
 		_spawn_gem(enemy.global_position, _gem_value(xp))
-		# 破甲弹按"攒够一个间隔就在尸体处掉一枚"兑现。
-		# Boss 战期间不在这里掉：那段由 _tick_breach 独占，否则召唤物一多就会
-		# 变成"杀小怪刷弹 → 站着输出 Boss"的循环，Boss 战反而比平时轻松。
-		if _boss == null:
-			var interval: float = _breach_interval()
-			if _breach_timer >= interval:
-				_breach_timer -= interval
-				_spawn_breach(enemy.global_position)
-				# 精英额外补一枚：它本来就要多花几秒，回报要能当场看见
-				if enemy.tier > 0:
-					_spawn_breach(enemy.global_position + Vector2(0.0, 22.0))
 
 
 ## Boss 掉落：原来只给一颗大宝石，捡起来一下就没了。
@@ -2657,65 +2648,6 @@ func _on_gem_collected(gem: XpGem, value: int) -> void:
 	if tutorial != null:
 		tutorial.notify("pickup", "靠近发光的小点会拾取经验，那是变强的唯一来源", "", 2.8)
 	_gain_xp(value)
-
-
-# ---------------------------------------------------------------- 破甲弹
-
-## 每章"多久掉一枚"从 Stage 读，不在这里写死：三章的难度差异本来就该由章节表表达，
-## 写在 Game 里的话，改一章就得回来翻这份代码。
-func _breach_interval() -> float:
-	if _gauntlet_left > 0:
-		return GAUNTLET_BREACH_EVERY
-	return float(Stage.at(_stage_index).get("breach_every", 4.5))
-
-
-## 掉落节奏。计时器一直在走，但"落在哪"分两种情况：
-##   Boss 在场 —— 直接掉在玩家周围一圈：弹堆在杀怪点的话，Boss 战里根本绕不过去捡
-##   平时     —— 攒着，等下一次击杀掉在尸体处（玩家看得见自己"为什么得到它"）
-func _tick_breach(delta: float) -> void:
-	_breach_timer += delta
-	if _boss == null or not is_instance_valid(_boss):
-		return
-	if _breach_timer < _breach_interval() * BREACH_BOSS_FIGHT_SCALE:
-		return
-	_breach_timer = 0.0
-	var angle: float = randf() * TAU
-	_spawn_breach(_clamp_into_walkable(
-		player.global_position + Vector2.RIGHT.rotated(angle) * 180.0))
-
-
-func _spawn_breach(at: Vector2) -> void:
-	var item := ItemModule.new()
-	item.target = player
-	item.collected.connect(_on_item_collected)
-	world.add_child(item)
-	item.global_position = _clamp_into_walkable(at)
-	item.reset_physics_interpolation()
-	_items.append(item)
-
-
-func _on_item_collected(item: ItemModule) -> void:
-	_items.erase(item)
-	_breach += 1
-	if hud != null:
-		hud.set_breach(_breach)
-	if audio != null:
-		audio.play("pickup")
-	if tutorial != null:
-		tutorial.notify("breach",
-			"破甲弹：会自动装填 · 下一次攻击变成穿甲弹（消耗 1 发）", "", 3.2)
-
-
-## 武器开火前问一句"还有弹吗"，命中前花掉一发。
-## 返回 false 表示弹尽，这一次攻击按普通攻击处理（不扣血、不消耗）。
-## 这是整个机制的开关：想改成"破甲持续 N 秒"只需改这一个函数，武器侧不用动。
-func _consume_breach() -> bool:
-	if _breach <= 0:
-		return false
-	_breach -= 1
-	if hud != null:
-		hud.set_breach(_breach)
-	return true
 
 
 func _cull_far_gems() -> void:

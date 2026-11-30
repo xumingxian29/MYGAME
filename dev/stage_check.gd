@@ -135,6 +135,17 @@ func _on_boss_spawned() -> void:
 		"血条底 %.1f > 右栏顶 %.1f" % [bar_rect.end.y, right_top])
 	_check("章节条变红", _game.hud._stage_boss, "Boss 期间章节栏应切成关底状态")
 	_game._boss.take_damage(1e9, true)
+	# Boss 死后不再"章节自动 +1"：要开四扇门、玩家选一扇才换章
+	# （选门那一段由 portal_check 覆盖）。这里测的是换章之后的 HUD，
+	# 所以跳过选门，直接推进到下一章。
+	for p in _game._portals:
+		if is_instance_valid(p):
+			p.queue_free()
+	_game._portals.clear()
+	_game._awaiting_portal = false
+	# 真实流程里换图会 +1（左上角写"第 N/10 幕"读的是它），跳过选门就得手动补
+	_game._map_index += 1
+	_game._advance_stage(true)
 	_wait = 3
 	_step = 2
 
@@ -150,8 +161,12 @@ func _on_boss_killed() -> void:
 	_check("换章横幅", _game.hud._banner.visible, "换章时横幅没有亮")
 	_check("章节条归零", _game.hud._stage_bar.value <= 1.0,
 		"换章后章节条应归零，实际 %.0f" % _game.hud._stage_bar.value)
-	_check("章节栏文案", _game.hud._stage_label.text.begins_with(Stage.title(idx)),
-		"左上角章节栏没跟上：%s" % _game.hud._stage_label.text)
+	# 左上角写的是"第 N/10 幕 · 幕名"，第 N 来自 _map_index、幕名来自 Story，
+	# 不是 Stage.title（"第二章 · 锈蚀回廊"）。这条断言跟 HUD 的实际口径走，
+	# 否则它测的是一句从来不存在于界面上的文案。
+	var want_label: String = _game._act_text(_game._map_index)
+	_check("章节栏文案", _game.hud._stage_label.text.begins_with(want_label),
+		"期望以「%s」开头，实际「%s」" % [want_label, _game.hud._stage_label.text])
 	_check("延迟发卡", _game._card_delay > 0.0, "换章后应延迟发卡，读横幅的时间被吃掉了")
 
 	if idx < Stage.COUNT:
@@ -162,7 +177,10 @@ func _on_boss_killed() -> void:
 
 
 func _on_cleared_check() -> void:
-	_check("通关标记", _game._cleared, "走完三章后 _cleared 应为 true")
+	# 通关不再由"章节数"决定：十幕之后还有王座厅，_cleared 只在 _on_victory 写。
+	# 这条断言跟着设计改，否则每跑一次都会红——它测的是已经删掉的旧规则。
+	_check("走完三章仍未通关（通关留在王座厅）", not _game._cleared,
+		"_cleared 在第三章结束时不应为 true")
 	_check("无尽命名", Stage.title(_game._stage_index).begins_with("无尽"),
 		"通关后章节名应为『无尽 · …』，实际 %s" % Stage.title(_game._stage_index))
 	var base: Dictionary = Stage.LIST[Stage.COUNT - 1]
@@ -174,8 +192,15 @@ func _on_cleared_check() -> void:
 			float(base["hp_scale"]), float(endless["hp_scale"]),
 			float(base["length"]), float(endless["length"]),
 		])
-	_check("无尽血量更高", float(endless["hp_scale"]) > float(base["hp_scale"]),
-		"无尽轮次血量倍率没有提升")
+	# ENDLESS_HP_STEP 已明示停用（=1.0）：难度只由 Stage.POWER 按幕承担，
+	# 血量倍率再叠一层会让第 10 幕变成血条墙。这里断言"不再叠"，
+	# 而不是断言"更高"——后者是 11/26 之前的设计。
+	_check("无尽不叠血量倍率（难度交给 POWER）",
+		is_equal_approx(float(endless["hp_scale"]), float(base["hp_scale"])),
+		"%.2f vs %.2f" % [float(endless["hp_scale"]), float(base["hp_scale"])])
+	_check("无尽 Boss 血量仍缓涨",
+		float(endless.get("boss_hp", 0.0)) > float(base.get("boss_hp", 0.0)),
+		"%.0f vs %.0f" % [float(endless.get("boss_hp", 0.0)), float(base.get("boss_hp", 0.0))])
 
 	# 剩下两轮继续推，确认无尽循环不会卡死或重复同一章
 	if _game._stage_index < MAX_STAGE:
@@ -183,7 +208,10 @@ func _on_cleared_check() -> void:
 		_step = 1
 		return
 
-	# 最后：让玩家死掉，检查结算面板
+	# 最后：让玩家死掉，检查结算面板。
+	# 必须先清无敌：Boss 死后 grant_invuln(BOSS_GRACE_TIME) 给的 3 秒还在，
+	# 不清的话这一击被完全吸收，玩家不死、结算永远等不到（这条曾经常红）。
+	_game.player._invuln = 0.0
 	_game.player.take_damage(99999.0)
 	_wait = 5
 	_step = 4
@@ -194,13 +222,17 @@ func _on_game_over_check() -> void:
 		_check("结算状态", false, "玩家死亡后未进入 GAME_OVER")
 		_step = 99
 		return
+	# 这一局是"跑到 MAX_STAGE 后被打死"，不是通关局。
+	# 旧版把"走完三章"当通关，所以这里断言"你走完了三章 + 通关加分"——
+	# 通关改由王座厅决定之后，那套文案只会出现在真通关局里（run_check 覆盖）。
+	# 这里改回它实际测的东西：一局普通死亡的结算面板。
 	var texts: String = _panel_text()
-	_check("结算标题", texts.find("你走完了三章") >= 0, "通关局结算标题不对")
-	_check("通关加分行", texts.find("三章通关 · 附加奖励") >= 0, "结算缺少通关加分行")
-	_check("通关加分值", texts.find("+%d" % Score.CLEAR_BONUS) >= 0,
-		"结算没有显示 +%d" % Score.CLEAR_BONUS)
-	_check("关卡进度行", texts.find(Stage.title(_game._stage_index)) >= 0,
-		"结算的存活行没有带章节名")
+	_check("结算标题是死亡局", texts.find("你倒在了") >= 0, "死亡局标题不对：%s" % texts.substr(0, 24))
+	_check("死亡局没有通关加分行", texts.find("三章通关") < 0, "死亡局不该有通关加分")
+	_check("死亡局无通关加分值", texts.find("+%d" % Score.CLEAR_BONUS) < 0,
+		"面板里出现了 +%d" % Score.CLEAR_BONUS)
+	var act_text: String = _game._act_text(_game._map_index)
+	_check("关卡进度行", texts.find(act_text) >= 0, "结算的存活行没有带「%s」" % act_text)
 	_out.append("  结算面板文本：%s" % texts.replace("\n", " | "))
 	_finish()
 

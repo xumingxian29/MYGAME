@@ -340,7 +340,7 @@ func _steer_with_zone(dir: Vector2) -> Vector2:
 
 
 ## 门优先于 Boss 和绕圈：Boss 已经倒了，场上没有需要拉扯的东西，
-## 商店决策：血少于 75% 买药，破甲弹少于 6 发补弹，卡不买（卡由升级流程覆盖）。
+## 商店决策：血少于 75% 买药，卡不买（卡由升级流程覆盖）。
 ## 顺序固定、条件固定，所以同一颗种子的两台机器仍然跑出同一条轨迹。
 func _shop_visit() -> void:
 	if is_instance_valid(_game.player):
@@ -353,7 +353,7 @@ func _shop_visit() -> void:
 			if int(_game._gold) < price:
 				continue
 			var id: String = str(item["id"])
-			if (id == "heal" and ratio < 0.75) or (id == "breach" and int(_game._breach) < 6):
+			if id == "heal" and ratio < 0.75:
 				_game._on_shop_buy(i)
 				if id == "heal":
 					_heal_buys += 1
@@ -491,10 +491,16 @@ func _steer_with_shop(dir: Vector2, delta: float) -> Vector2:
 	return want
 
 
-## Boss：破甲窗口一开就往它身上贴，窗口外拉远。
-## 这条不是为了"让 bot 更强"，是因为 Boss 只在窗口里吃弹——
+## Boss：硬直窗口一开就往它身上贴，窗口外保持 200~260 的"进场距离"。
+## 这条不是为了"让 bot 更强"，是因为 Boss 只在窗口里吃伤害——
 ## bot 不会抓时机的话，量出来的是"bot 有多笨"，而不是"这套机制把 Boss 战拉长了多少"。
-## 90 是"贴到武器都在射程内"的距离；320 是"出招时站到冲击波圈外"的距离。
+##
+## 200/260 是两段不同的理由：
+##   200 以内 —— 冲击波半径 168 的外侧，出招时才躲得开
+##   260 以外 —— 必须主动进场。旧版这里写的是"否则保持切向绕圈"，
+##               结果 Boss 一旦被甩到 600 外，bot 就永远绕着圈看它，
+##               窗口开了也跑不回来——Boss 战被拖到 95 秒全是这一段。
+##               真实玩家不会这么走，所以这是 bot 的错，不是数值的错。
 func _steer_with_boss(dir: Vector2) -> Vector2:
 	var boss: Enemy = _game._boss
 	if boss == null or not is_instance_valid(boss) or not is_instance_valid(_game.player):
@@ -505,10 +511,9 @@ func _steer_with_boss(dir: Vector2) -> Vector2:
 		return dir
 	if boss.is_vulnerable():
 		return to_boss / dist if dist > 70.0 else dir.orthogonal()
-	# 出招期间站到 210：贴着冲击波边缘（168）外侧，离得够近，窗口一开两步就能进射程。
-	# 原来写 320 是错的——Boss 出招时定身，退到 320 再跑回来要 1 秒多，
-	# 3 秒的窗口还没打就结束了，量出来的会是"bot 不会站位"。
-	if dist < 210.0:
+	if dist > 260.0:
+		return to_boss / dist
+	if dist < 200.0:
 		return -to_boss / dist
 	return dir
 
@@ -625,15 +630,15 @@ func _track_boss(now: float) -> void:
 		elif _boss_phase == 0 and int(boss._boss_phase_index) == 1:
 			_boss_phase = 1
 			_emit("  [Boss] 二阶段 t=%3d  剩余 %2.0f%%" % [int(now), boss.health_ratio() * 100.0])
-		# 每 5 秒一行状态：窗口期究竟有没有在输出，看"血% 的下降是否只发生在破甲段"。
+		# 每 5 秒一行状态：窗口期究竟有没有在输出，看"血% 的下降是否只发生在硬直段"。
 		if now - _boss_log_t >= 5.0:
 			_boss_log_t = now
 			var dist: float = 0.0
 			if is_instance_valid(_game.player):
 				dist = boss.global_position.distance_to(_game.player.global_position)
-			_emit("    t=%3d %-12s 血=%3.0f%% 弹=%2d 地面=%2d 距=%3.0f 己血=%3.0f" % [
+			_emit("    t=%3d %-14s 血=%3.0f%% 段=%d 距=%3.0f 己血=%3.0f" % [
 				int(now), boss.boss_state_text(), boss.health_ratio() * 100.0,
-				int(_game._breach), _game._items.size(), dist,
+				int(boss._boss_break_used), dist,
 				_game.player.health if is_instance_valid(_game.player) else 0.0,
 			])
 		return

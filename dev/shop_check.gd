@@ -79,7 +79,7 @@ func _run() -> void:
 	_check("商店面板已开", game.hud._panel.visible == true)
 	_check("整棵树已暂停", paused == true)
 	var item_count: int = game._shop_stock.size()
-	_check("货架 3 件", item_count == 3, "%d" % item_count)
+	_check("货架 2 件", item_count == 2, "%d" % item_count)
 	game._on_shop_buy(0)
 	_check("钱不够时买不动", game._gold == 10, "%d" % game._gold)
 	_check("钱不够时货没被标记售罄", bool(game._shop_stock[0]["bought"]) == false)
@@ -101,11 +101,13 @@ func _run() -> void:
 	game._on_shop_buy(0)
 	_check("同一件买不了第二次", game._gold == gold_after, "%d" % game._gold)
 
-	print("\n[破甲弹与卡牌]")
-	var breach_at: int = game._breach
+	print("\n[卡牌]")
+	var cards_now: int = game._pending_cards
 	game._on_shop_buy(1)
-	_check("破甲弹 +3", game._breach == breach_at + 3, "%d → %d" % [breach_at, game._breach])
-	_check("破甲弹扣 600 金", game._gold == 2800, "%d" % game._gold)
+	_check("卡牌 +1", game._pending_cards == cards_now + 1,
+		"%d → %d" % [cards_now, game._pending_cards])
+	_check("卡牌扣 1200 金", game._gold == 2200, "%d" % game._gold)
+	game._pending_cards = 0
 
 	print("\n[关店]")
 	game._close_shop()
@@ -116,10 +118,13 @@ func _run() -> void:
 	_check("商人进入『先走开』", game._merchant.is_pending() == false)
 
 	print("\n[买卡：关店后直接进选卡]")
+	# 上一段已经把卡买过一次了。货架只在换图时重置，所以这里必须手动刷一遍，
+	# 否则买到的是"已售罄"的那一格，测的就不是买卡流程。
+	game._shop_stock_reset()
 	game._on_merchant_request(game._merchant)
 	_check("再次开店", game._state == game.State.SHOP, "state=%d" % game._state)
 	var cards_at: int = game._pending_cards
-	game._on_shop_buy(2)
+	game._on_shop_buy(1)
 	_check("卡牌 +1", game._pending_cards == cards_at + 1,
 		"%d → %d" % [cards_at, game._pending_cards])
 	game._close_shop()

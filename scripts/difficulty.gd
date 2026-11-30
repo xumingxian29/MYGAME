@@ -25,7 +25,7 @@ const DEFAULT: int = EASY
 
 const NAMES: Array[String] = ["轻松", "标准", "硬核"]
 const DESCS: Array[String] = [
-	"受击更轻、每幕开头回血、Boss 战补弹 —— 先走完十幕",
+	"受击更轻、每幕开头回血、Boss 硬直更长 —— 先走完十幕",
 	"设计基准曲线：终幕敌人约为首幕的 3.5 倍",
 	"受击更重、每波多 20% 敌人 —— 不给补给也不回血",
 ]
@@ -39,8 +39,10 @@ const COLORS: Array[Color] = [
 const DAMAGE_TAKEN: Array[float] = [0.75, 1.00, 1.10]
 ## 每次进入新幕回复最大生命的比例（0 = 不回）。第一幕开局满血，不需要。
 const STAGE_HEAL: Array[float] = [0.15, 0.00, 0.00]
-## 每场 Boss 战开场额外补几发破甲弹。王座厅五位守门人也算。
-const BREACH_GIFT: Array[int] = [2, 0, 0]
+## 每场 Boss 战的硬直窗口额外延长几秒。王座厅五位守门人也算。
+## 这是"补弹"的替代：破甲弹删掉之后，轻松档不该靠多发资源取胜
+## （那会把节奏变成可囤的东西），而是让同一个窗口宽一点，容错大一点。
+const WINDOW_BONUS: Array[float] = [0.4, 0.0, 0.0]
 ## 每波刷怪数量乘数。**轻松档保持 1.0**：减怪会减经验，是负循环。
 const WAVE_MULT: Array[float] = [1.00, 1.00, 1.20]
 
@@ -69,8 +71,8 @@ static func stage_heal(index: int) -> float:
 	return STAGE_HEAL[clamp_index(index)]
 
 
-static func breach_gift(index: int) -> int:
-	return BREACH_GIFT[clamp_index(index)]
+static func window_bonus(index: int) -> float:
+	return WINDOW_BONUS[clamp_index(index)]
 
 
 static func wave_mult(index: int) -> float:
@@ -85,8 +87,8 @@ static func summary(index: int) -> String:
 		parts.append("受击 ×%.2f" % DAMAGE_TAKEN[i])
 	if STAGE_HEAL[i] > 0.0:
 		parts.append("每幕回血 %d%%" % roundi(STAGE_HEAL[i] * 100.0))
-	if BREACH_GIFT[i] > 0:
-		parts.append("Boss 补 %d 发" % BREACH_GIFT[i])
+	if WINDOW_BONUS[i] > 0.0:
+		parts.append("Boss 硬直 +%.1fs" % WINDOW_BONUS[i])
 	if WAVE_MULT[i] != 1.0:
 		parts.append("每波 ×%.2f" % WAVE_MULT[i])
 	if parts.size() == 1:

@@ -13,10 +13,6 @@ var enemies: Array[Enemy] = []
 ## 迷宫引用。回旋镖是"飞出去再回来"的抛物线，撞墙时不让它原地消失
 ## （那样玩家会觉得镖被墙吃了），但墙后的怪不再计入命中。
 var maze: MazeMap = null
-## 破甲弹回调，由 Player 注入。一次投掷花一发，整趟飞行都算穿甲。
-var breach_count: Callable = Callable()
-var breach_take: Callable = Callable()
-
 @export var count: int = 0
 @export var damage: float = 14.0
 @export var fly_speed: float = 520.0
@@ -66,25 +62,16 @@ func _duration() -> float:
 	return maxf(2.0 * fly_distance / maxf(fly_speed, 1.0), 0.15)
 
 
-func _take_ap() -> bool:
-	if not breach_count.is_valid() or not breach_take.is_valid():
-		return false
-	if int(breach_count.call()) <= 0:
-		return false
-	return bool(breach_take.call())
-
-
 func _throw() -> void:
 	thrown.emit()
 	_cd = cooldown
-	var ap: bool = _take_ap()
 	var base: float = _aim_angle()
 	var n: int = maxi(count, 1)
 	var dirs: Array[float] = []
 	for i in range(n):
 		# 均匀铺满一圈：1 枚朝最近敌人，2 枚对向，3 枚 120° 分布
 		dirs.append(base + TAU * float(i) / float(n))
-	_flights.append({"dirs": dirs, "t": 0.0, "pt": 0.0, "ap": ap})
+	_flights.append({"dirs": dirs, "t": 0.0, "pt": 0.0})
 	while _flights.size() > MAX_FLIGHTS:
 		_flights.remove_at(0)
 
@@ -120,14 +107,14 @@ func _update_flights(delta: float) -> void:
 			reach = 2.0 - reach
 		var radius: float = fly_distance * reach
 		for dir in flight["dirs"]:
-			_resolve_hit(Vector2(cos(dir), sin(dir)) * radius, bool(flight.get("ap", false)))
+			_resolve_hit(Vector2(cos(dir), sin(dir)) * radius)
 
 		if progress >= 1.0:
 			_flights.remove_at(index)
 		index -= 1
 
 
-func _resolve_hit(local_pos: Vector2, ap: bool = false) -> void:
+func _resolve_hit(local_pos: Vector2) -> void:
 	var world_pos: Vector2 = global_position + local_pos
 	# 只判端点不够：镖的飞行是参数化的，端点可能正好落在墙后的可走格里，
 	# 于是"隔着一堵墙把墙后的怪削掉"。必须沿连线采样，和近战用同一套口径。
@@ -142,7 +129,7 @@ func _resolve_hit(local_pos: Vector2, ap: bool = false) -> void:
 		var reach: float = enemy.radius + HIT_RADIUS
 		if world_pos.distance_squared_to(enemy.global_position) > reach * reach:
 			continue
-		enemy.take_damage(damage * (Player.AP_DAMAGE_SCALE if ap else 1.0), false, ap)
+		enemy.take_damage(damage)
 		_hit_cd[key] = HIT_COOLDOWN
 
 

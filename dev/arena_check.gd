@@ -6,7 +6,7 @@ extends SceneTree
 ## 覆盖四件事：
 ##   1. 入场退场：场上 30 只 → 压到 BOSS_ARENA_CAP，且留下的是离玩家最近的那批
 ##   2. 停刷：Boss 在场时 _spawn_wave 不产怪，刷怪计时已归位（不会战后砸一波）
-##   3. 弹的供应：破甲弹走 _tick_breach 独立计时，停刷不会饿死它
+##   3. 停刷：Boss 在场时不会叠小怪，Boss 死了才恢复
 ##   4. 战后：召唤物全部爆掉（计击杀）、3 秒无敌挂上、呼吸计时开始
 ##
 ## 退场是静默移除（不走 take_damage），所以还要断言它**不算击杀**。
@@ -102,14 +102,6 @@ func _run() -> void:
 	_check("Boss 在场时 _spawn_wave 不产怪", game._enemies.size() == total_before,
 		"从 %d 变成 %d" % [total_before, game._enemies.size()])
 
-	print("\n[破甲弹供应]")
-	var items_before: int = game._items.size()
-	game._breach_timer = game._breach_interval() * game.BREACH_BOSS_FIGHT_SCALE + 0.1
-	game._tick_breach(0.0)
-	_check("Boss 在场时破甲弹照常掉（不依赖刷怪）",
-		game._items.size() == items_before + 1,
-		"地上从 %d 变成 %d" % [items_before, game._items.size()])
-
 	print("\n[战后]")
 	# 塞 12 只召唤物：Boss 战里一次召唤 4 只、连招三五轮就是这么堆起来的
 	for i in range(12):
@@ -175,7 +167,7 @@ func _run() -> void:
 		"实际 %d" % game._enemies.size())
 
 
-## 静默清场：不走 take_damage，避免把经验/击杀数与破甲弹卷进断言
+## 静默清场：不走 take_damage，避免把经验/击杀数卷进断言
 func _clear_enemies(game: Node) -> void:
 	for enemy in game._enemies.duplicate():
 		game._enemies.erase(enemy)

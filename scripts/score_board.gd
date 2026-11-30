@@ -48,7 +48,7 @@ const BEST_KEYS: Array[String] = [
 ## 计数类（level / gold / 武器格数）在 Game 侧再 int() 一次。
 const SNAPSHOT_NUM_KEYS: Array[String] = [
 	"level", "xp", "xp_total", "xp_need", "next_card_level",
-	"gold", "breach", "kills", "elite_kills", "boss_kills", "elapsed",
+	"gold", "kills", "elite_kills", "boss_kills", "elapsed",
 	"health", "max_health", "mana", "move_speed",
 	"bullet_projectiles", "bullet_pierce", "orbit_blades", "boomerang_count",
 ]

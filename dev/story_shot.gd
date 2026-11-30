@@ -56,7 +56,7 @@ func _process(_delta: float) -> bool:
 			if _frames < 6:
 				return false
 			_game._map_index = 4
-			_game._gate_trail = {"card": 2, "card2": 3, "breach": 1, "gold": 1}
+			_game._gate_trail = {"card": 2, "card2": 3, "heal": 1, "gold": 1}
 			_game._last_choice = "card2"
 			_game._open_portals(_game.player.global_position)
 			_step = 3
@@ -91,7 +91,7 @@ func _process(_delta: float) -> bool:
 			_game._elapsed = 1812.0
 			_game._kills = 1348
 			_game._level = 41
-			_game._gate_trail = {"card2": 7, "card": 2, "breach": 1}
+			_game._gate_trail = {"card2": 7, "card": 2, "heal": 1}
 			_game._last_choice = "card2"
 			_game._on_victory()
 			_step = 6

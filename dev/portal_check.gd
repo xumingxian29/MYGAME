@@ -47,8 +47,8 @@ func _run() -> void:
 	_check("单卡门 ×0.95（最小）",
 		is_equal_approx(Portal.BIAS[Portal.Reward.CARD], 0.95),
 		"%f" % Portal.BIAS[Portal.Reward.CARD])
-	_check("破甲弹门 ×1.05", is_equal_approx(Portal.BIAS[Portal.Reward.BREACH], 1.05),
-		"%f" % Portal.BIAS[Portal.Reward.BREACH])
+	_check("补血门 ×1.05", is_equal_approx(Portal.BIAS[Portal.Reward.HEAL], 1.05),
+		"%f" % Portal.BIAS[Portal.Reward.HEAL])
 	_check("金币门 ×1.10", is_equal_approx(Portal.BIAS[Portal.Reward.GOLD], 1.10),
 		"%f" % Portal.BIAS[Portal.Reward.GOLD])
 	_check("双卡门 ×1.15（最大）",
@@ -153,7 +153,7 @@ func _run() -> void:
 	rewards.sort()
 	_check("四种奖励各一扇", rewards == [
 		Portal.Reward.CARD, Portal.Reward.CARD2,
-		Portal.Reward.BREACH, Portal.Reward.GOLD,
+		Portal.Reward.HEAL, Portal.Reward.GOLD,
 	], str(rewards))
 	_check("战后无敌仍在", game.player._invuln >= 2.5, "%f" % game.player._invuln)
 
@@ -235,7 +235,7 @@ func _run() -> void:
 
 	print("\n[确认 → 换图]")
 	var cards_before: int = game._pending_cards
-	var breach_before: int = game._breach
+	var hp_before: float = game.player.health
 	var gold_before: int = game._gold
 	var reward: int = gate.reward
 	var gate_id: int = gate.get_instance_id()
@@ -270,9 +270,11 @@ func _run() -> void:
 			# 章节推进本身会 +1 张，门再 +1，所以差 2
 			_check("选卡门多给一张卡", game._pending_cards - cards_before == 2,
 				"%d → %d" % [cards_before, game._pending_cards])
-		Portal.Reward.BREACH:
-			_check("选弹门给 3 发破甲弹", game._breach - breach_before == 3,
-				"%d → %d" % [breach_before, game._breach])
+		Portal.Reward.HEAL:
+			# 满血进门时 heal 会被上限截断，所以这里只验"没溢出"；
+			# 具体回多少在下面的 [奖励兑现] 里用半血单独验。
+			_check("满血选血门不溢出", game.player.health <= game.player.max_health + 0.01,
+				"%.1f / %.1f" % [game.player.health, game.player.max_health])
 		Portal.Reward.GOLD:
 			_check("金币门给 90 金", game._gold - gold_before == 90,
 				"%d → %d" % [gold_before, game._gold])
@@ -283,10 +285,16 @@ func _run() -> void:
 	# 后续断言全部读不到主循环
 	game._pending_cards = 0
 
-	print("\n[三种奖励的兑现 + 传送不回血]")
-	var breach_at: int = game._breach
-	game._grant_portal_reward(Portal.Reward.BREACH)
-	_check("BREACH +3", game._breach == breach_at + 3, "%d → %d" % [breach_at, game._breach])
+	print("\n[三种奖励的兑现 + 传送不免费回血]")
+	# 血门只回 25%，而且要先把血扣下去才量得出来——满血时 heal 会被上限吃掉
+	game.player.health = game.player.max_health * 0.4
+	var hp_at: float = game.player.health
+	game._grant_portal_reward(Portal.Reward.HEAL)
+	_check("HEAL +25% 最大生命",
+		is_equal_approx(game.player.health - hp_at, game.player.max_health * 0.25),
+		"%.1f → %.1f" % [hp_at, game.player.health])
+	_check("血门低于商人那瓶 30%",
+		game.PORTAL_HEAL_RATIO < 0.30, "%.2f" % game.PORTAL_HEAL_RATIO)
 
 	var gold_at: int = game._gold
 	game._grant_portal_reward(Portal.Reward.GOLD)
@@ -298,13 +306,14 @@ func _run() -> void:
 		"%d → %d" % [cards_at2, game._pending_cards])
 	game._pending_cards = 0
 
-	# 传送不回血：这是这一版明确的设计，必须有一条反向断言钉住它
+	# 回血只在血门里发生。这条反向断言钉住"卡门/金门不附带回血"——
+	# 少了它，将来给奖励表加字段时很容易顺手补一口血，而没人会发现。
 	game.player.health = game.player.max_health * 0.35
-	var hp_at: float = game.player.health
+	var hp_probe: float = game.player.health
 	game._grant_portal_reward(Portal.Reward.GOLD)
 	game._grant_portal_reward(Portal.Reward.CARD)
-	_check("传送不回血", is_equal_approx(game.player.health, hp_at),
-		"%.1f → %.1f" % [hp_at, game.player.health])
+	_check("金门/卡门不附带回血", is_equal_approx(game.player.health, hp_probe),
+		"%.1f → %.1f" % [hp_probe, game.player.health])
 	game._pending_cards = 0
 
 	print("\n[新图的怪吃新倍率]")

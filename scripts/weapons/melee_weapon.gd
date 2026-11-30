@@ -14,11 +14,6 @@ var enemies: Array[Enemy] = []
 ## 迷宫引用。近战是扇形挥砍，判定只在角度和半径上——不加视线检查的话，
 ## 隔着一堵墙也能把墙后的怪砍死，而玩家看不到那一刀打到了什么。
 var maze: MazeMap = null
-## 破甲弹回调，由 Player 注入（同 BulletWeapon）。战士没有远程武器，
-## 破甲弹完全靠挥砍花出去——没有这两行，战士捡到的弹一件都用不掉。
-var breach_count: Callable = Callable()
-var breach_take: Callable = Callable()
-
 @export var enabled: bool = true
 @export var damage: float = 26.0
 @export var interval: float = 0.62
@@ -72,15 +67,6 @@ func _nearest_enemy() -> Enemy:
 	return best
 
 
-## 整刀最多花一发弹：扇形一刀能砍到五六只，按命中数扣弹会在两秒内清空库存。
-func _take_ap() -> bool:
-	if not breach_count.is_valid() or not breach_take.is_valid():
-		return false
-	if int(breach_count.call()) <= 0:
-		return false
-	return bool(breach_take.call())
-
-
 func _swing_at(target_pos: Vector2) -> void:
 	var to_target: Vector2 = target_pos - global_position
 	_swing_angle = to_target.angle() if to_target.length() > 0.001 else 0.0
@@ -89,8 +75,7 @@ func _swing_at(target_pos: Vector2) -> void:
 	_prev_swing_t = SWING_TIME
 	swung.emit()
 
-	var ap: bool = _take_ap()
-	var hit_damage: float = damage * (Player.AP_DAMAGE_SCALE if ap else 1.0)
+	var hit_damage: float = damage
 	var half: float = arc * 0.5
 	for enemy in enemies:
 		if not is_instance_valid(enemy) or enemy.is_queued_for_deletion():
@@ -106,7 +91,7 @@ func _swing_at(target_pos: Vector2) -> void:
 		# 前面几条距离/角度都是纯算术，先筛掉大部分才不会让挥砍变贵。
 		if not _has_line_of_sight(enemy.global_position):
 			continue
-		enemy.take_damage(hit_damage, false, ap)
+		enemy.take_damage(hit_damage)
 	queue_redraw()
 
 

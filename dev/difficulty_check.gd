@@ -8,7 +8,7 @@ extends SceneTree
 ##   2. 存档往返：last_difficulty / set_last_difficulty，且不污染真实存档
 ##   3. 开局注入：两参 = 标准（自检口径）、三参 = 显式档位
 ##   4. Player 受击缩放：take_damage 与 take_zone_damage 都吃到倍率
-##   5. 三个玩法旋钮：每幕回血 / Boss 补弹 / 硬核每波数量
+##   5. 三个玩法旋钮：每幕回血 / Boss 硬直加成 / 硬核每波数量
 ##   6. 菜单：三档按钮、默认轻松、open() 按存档回填
 ##
 ## 不看画面，只保证"档位选了真的会生效、标准档真的什么都没改"。
@@ -46,10 +46,10 @@ func _run() -> void:
 	# 标准档恒等是整套设计的前提：混进曲线就会变成三套数值表
 	_check("标准档受击 = 1.0（恒等）", is_equal_approx(Difficulty.damage_taken(Difficulty.NORMAL), 1.0))
 	_check("标准档每幕回血 = 0", is_equal_approx(Difficulty.stage_heal(Difficulty.NORMAL), 0.0))
-	_check("标准档 Boss 补弹 = 0", Difficulty.breach_gift(Difficulty.NORMAL) == 0)
+	_check("标准档 Boss 窗口加成 = 0", is_equal_approx(Difficulty.window_bonus(Difficulty.NORMAL), 0.0))
 	_check("标准档每波 = 1.0", is_equal_approx(Difficulty.wave_mult(Difficulty.NORMAL), 1.0))
 	_check("轻松每幕回血 15%", is_equal_approx(Difficulty.stage_heal(Difficulty.EASY), 0.15))
-	_check("轻松 Boss 补 2 发", Difficulty.breach_gift(Difficulty.EASY) == 2)
+	_check("轻松 Boss 硬直 +0.4s", is_equal_approx(Difficulty.window_bonus(Difficulty.EASY), 0.4))
 	# 轻松档刻意不减怪：减怪会减经验，P0 实测过是死亡螺旋
 	_check("轻松每波不减怪（= 1.0）", is_equal_approx(Difficulty.wave_mult(Difficulty.EASY), 1.0),
 		"%f" % Difficulty.wave_mult(Difficulty.EASY))
@@ -157,24 +157,22 @@ func _run() -> void:
 	_check("标准档进新幕不回血", is_equal_approx(game.player.health, 50.0),
 		"%f" % game.player.health)
 
-	print("\n[Boss 补弹]")
-	# 标准档 _create_boss 不该动 _breach；轻松档每场 +2（普通 Boss 与守门人共用入口）
+	print("\n[Boss 窗口加成]")
+	# 普通关底与王座厅共用 _create_boss，加成必须走同一个入口
 	game._on_menu_started("探针", HeroClass.WARRIOR, Difficulty.NORMAL)
 	if game.story_panel != null and game.story_panel.is_open():
 		game.story_panel.skip()
 	await process_frame
-	var before: int = game._breach
 	game._create_boss("潮主", 500.0, "", "")
-	_check("标准档造 Boss 不补弹", game._breach == before,
-		"%d → %d" % [before, game._breach])
+	_check("标准档造 Boss 不加窗口", is_equal_approx(game._boss.vuln_bonus, 0.0),
+		"%.2f" % game._boss.vuln_bonus)
 	game._on_menu_started("探针", HeroClass.WARRIOR, Difficulty.EASY)
 	if game.story_panel != null and game.story_panel.is_open():
 		game.story_panel.skip()
 	await process_frame
-	before = game._breach
 	game._create_boss("潮主", 500.0, "", "")
-	_check("轻松档造 Boss 补 2 发", game._breach == before + 2,
-		"%d → %d" % [before, game._breach])
+	_check("轻松档造 Boss 窗口 +0.4s", is_equal_approx(game._boss.vuln_bonus, 0.4),
+		"%.2f" % game._boss.vuln_bonus)
 
 	print("\n[结算面板带难度]")
 	# 只验 result 字典里带上了档位，供 hud 显示；布局由 ui_pause_check 覆盖

@@ -8,7 +8,7 @@ extends Node2D
 ## 直接换图等于把这个节拍压成一次闪白，玩家既没机会确认战利品，
 ## 也没机会做选择——而"选哪扇门"本身就是这轮改动里唯一的新决策点。
 ##
-## 四扇门给四种奖励：卡 / 双卡 / 破甲弹 / 金币。
+## 四扇门给四种奖励：卡 / 双卡 / 补血 / 金币。
 ## 难度递增是**必然**发生的（每张图 +10%），玩家能选的只有"带着什么进去"。
 ## 做成"选难度"的话，玩家永远选最简单的，那个选择就退化成一次点击。
 
@@ -16,17 +16,18 @@ extends Node2D
 signal entered(portal: Portal)
 signal request_enter(portal: Portal)
 
-## 回血门已经删掉：传送不再回血是这一版的设计前提。
-## HEAL 腾出来的位置给了双卡门——同样是"立刻变强"，但不碰血线。
+## 补血门曾经被删过（"传送不回血"是 11/28 那版的设计前提），破甲弹删掉之后
+## 它回来了：四选一里不能只有"变强"和"变富"两种答案，得有第三种——
+## 花一次的收益换当下的安全。25% 低于商人的 30%，门永远不是最优补给。
 ##
 ## VICTORY 是最后一扇门：它不通向"下一张图"，而是通向西门外。
 ## 放在同一个枚举里，是因为它在地图上的表现（一圈会转的门 + 一行字）
 ## 和另外四扇完全一样——玩家不需要学第二种"出口"。
-enum Reward { CARD, CARD2, BREACH, GOLD, VICTORY }
+enum Reward { CARD, CARD2, HEAL, GOLD, VICTORY }
 
 ## 四扇门不再"难度一样、只有奖励不同"。
 ## 每扇门带一个**乘数**，只作用于**下一幕**，不累积：
-##   稳（单卡）0.95   破甲 1.05   金币 1.10   贪（双卡）1.15
+##   稳（单卡）0.95   补血 1.05   金币 1.10   贪（双卡）1.15
 ## 奖励越强，进去的那一幕越难一点点。
 ##
 ## 为什么从"加法 +20%~+100%"改成"乘法 ±15%"：
@@ -35,7 +36,7 @@ enum Reward { CARD, CARD2, BREACH, GOLD, VICTORY }
 ## 乘法且不累积，代价才和"十幕"这个长度匹配（基准曲线见 Stage.POWER）。
 const BIAS: Dictionary = {
 	Reward.CARD: 0.95,
-	Reward.BREACH: 1.05,
+	Reward.HEAL: 1.05,
 	Reward.GOLD: 1.10,
 	Reward.CARD2: 1.15,
 	# 胜利门后面没有下一幕，所以不改难度。写 1.0 而不是"不放进字典"，
@@ -50,7 +51,7 @@ const RADIUS: float = 46.0
 const ENTER_RADIUS: float = 30.0
 ## 开门后的保护期。Boss 死的那一帧玩家通常就站在尸体上（在捡宝石），
 ## 门又正好开在尸体周围——不设保护期会变成"Boss 一死就被传走"，
-## 一地的宝石和破甲弹全留给空气。
+## 一地的宝石全留给空气。
 const ARM_TIME: float = 1.6
 ## 取消之后必须走出这个倍数才允许再次申请。只按 ENTER_RADIUS 判"离开"太窄：
 ## 玩家点了取消、往后挪半步，立刻又被判定进门，面板会反复弹。
@@ -124,8 +125,8 @@ func reward_color() -> Color:
 	match reward:
 		Reward.CARD2:
 			return Color(0.88, 0.66, 1.0)
-		Reward.BREACH:
-			return Color(0.98, 0.72, 0.30)
+		Reward.HEAL:
+			return Color(0.52, 0.92, 0.62)
 		Reward.GOLD:
 			return Color(1.0, 0.86, 0.34)
 		Reward.VICTORY:
@@ -139,8 +140,8 @@ func reward_text() -> String:
 	match reward:
 		Reward.CARD2:
 			return "额外两张卡"
-		Reward.BREACH:
-			return "破甲弹 +3"
+		Reward.HEAL:
+			return "回复 25% 生命"
 		Reward.GOLD:
 			return "金币 +90"
 		Reward.VICTORY:
@@ -194,12 +195,10 @@ func _draw() -> void:
 	# 中心符号
 	var glyph: Color = Color(col.r, col.g, col.b, 0.95 * open)
 	match reward:
-		Reward.BREACH:
-			# 六边形，和地上那枚破甲弹同一个形状
-			var pts := PackedVector2Array()
-			for i in range(6):
-				pts.append(Vector2.RIGHT.rotated(TAU * float(i) / 6.0 + spin * 0.4) * 15.0)
-			draw_polyline(pts + PackedVector2Array([pts[0]]), glyph, 2.4, true)
+		Reward.HEAL:
+			# 一个十字（医疗符号）：两笔，比六边形更"一眼看懂"
+			draw_line(Vector2(-11.0, 0.0), Vector2(11.0, 0.0), glyph, 4.0)
+			draw_line(Vector2(0.0, -11.0), Vector2(0.0, 11.0), glyph, 4.0)
 		Reward.GOLD:
 			# 硬币：一个圆 + 中间一道横线，和 HUD 上的金币读数同一个符号
 			draw_arc(Vector2.ZERO, 13.0, 0.0, TAU, 20, glyph, 2.2, true)

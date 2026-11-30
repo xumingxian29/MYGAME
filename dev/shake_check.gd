@@ -119,7 +119,10 @@ func _initialize() -> void:
 	# 物理固定 60 次/秒，渲染可能是 30 或 120；不对齐时同一个 offset 会被
 	# 连续两帧共用（阶梯位移），比抖动更难看。
 	_check("震动在 _process（渲染帧）推进", p.has_method("_process"))
-	var src: String = FileAccess.get_file_as_string("res://scripts/player.gd")
+	# 必须先归一到 LF：文件是 CRLF，用 "\n\n" 切函数体会切不开，
+	# 于是 phys 变成"从 _physics_process 到文件末尾"，把 _process 里的
+	# _tick_shake 也算了进去——这条断言因此长期误报红（不是代码问题，是测试问题）。
+	var src: String = FileAccess.get_file_as_string("res://scripts/player.gd").replace("\r\n", "\n")
 	var phys: String = src.split("func _physics_process")[1].split("\n\n")[0] if src.contains("func _physics_process") else ""
 	_check("_physics_process 里不再调用 _tick_shake", not phys.contains("_tick_shake"),
 		"物理帧里推进视觉量会造成阶梯位移")

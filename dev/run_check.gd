@@ -73,6 +73,10 @@ func _run() -> void:
 	_check("幕号到第十幕", game._map_index == 10, "map=%d" % game._map_index)
 
 	print("\n[五位守门人]")
+	# Boss 血量现在还乘一个按武器 DPS 估出来的系数（0.85~1.15），绝对值不可断言。
+	# 能断的是"名次越高越硬、而且每级正好抬一个 GAUNTLET_HP_STEP"——
+	# 两个相邻守门人的差值 = STEP × 系数，所以给系数区间当容差。
+	var prev_hp: float = 0.0
 	for i in range(5):
 		var waited: int = 0
 		while (game._boss == null or not is_instance_valid(game._boss)) and waited < 900:
@@ -87,10 +91,16 @@ func _run() -> void:
 			break
 		_check("第 %d 位血条带名次" % (i + 1),
 			game.hud._boss_rank == "%d/5" % (i + 1), game.hud._boss_rank)
-		_check("第 %d 位血量按名次递增" % (i + 1),
-			is_equal_approx(boss.max_health,
-				Enemy.BREACH_HIT_DAMAGE * float(game.GAUNTLET_BASE_SHOTS + game.GAUNTLET_SHOT_STEP * i)),
-			"hp=%.0f" % boss.max_health)
+		if i == 0:
+			_check("第 1 位血量在基准值上下",
+				absf(boss.max_health - game.GAUNTLET_BASE_HP) <= game.GAUNTLET_BASE_HP * 0.16,
+				"hp=%.0f 基准=%.0f" % [boss.max_health, game.GAUNTLET_BASE_HP])
+		else:
+			var step: float = boss.max_health - prev_hp
+			_check("第 %d 位血量按名次递增" % (i + 1),
+				step >= game.GAUNTLET_HP_STEP * 0.84 and step <= game.GAUNTLET_HP_STEP * 1.16,
+				"hp=%.0f 比上一位多 %.0f" % [boss.max_health, step])
+		prev_hp = boss.max_health
 		boss.take_damage(1e9, true)
 		await process_frame
 		_check("第 %d 位倒下后计数递减" % (i + 1), game._gauntlet_left == 4 - i,
